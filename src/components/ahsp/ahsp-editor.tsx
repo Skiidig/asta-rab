@@ -22,7 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useAhsp } from "@/hooks/use-ahsp";
+import { useAhspAnalysis } from "@/hooks/use-ahsp";
 import {
   ahspCategoryOptions,
   analysisTotal,
@@ -47,16 +47,16 @@ const coefficientFormat = new Intl.NumberFormat("id-ID", {
 export function AhspEditor({ analysisId }: { analysisId: string }) {
   const router = useRouter();
   const {
+    analysis,
     status,
     error,
     refresh,
-    getAnalysis,
     updateAnalysis,
     deleteAnalysis,
     addComponent,
     updateComponent,
     removeComponent,
-  } = useAhsp();
+  } = useAhspAnalysis(analysisId);
 
   const [formOpen, setFormOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -65,14 +65,15 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
   const [deletingComponent, setDeletingComponent] = useState<AhspComponent | null>(null);
   const [deleteAnalysisOpen, setDeleteAnalysisOpen] = useState(false);
 
-  const analysis = getAnalysis(analysisId);
-
   useSetHeaderOverride({
     title: analysis?.name,
     crumbLabel: analysis?.category,
   });
 
-  const categories = useMemo(() => ahspCategoryOptions(), []);
+  const categories = useMemo(
+    () => ahspCategoryOptions(analysis ? [analysis] : []),
+    [analysis],
+  );
   const groups = useMemo(
     () => groupComponents(analysis?.components ?? []),
     [analysis?.components],
@@ -109,14 +110,14 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
   const total = analysisTotal(analysis);
 
   async function handleAnalysisSubmit(input: AhspAnalysisInput) {
-    await updateAnalysis(analysisId, input);
+    await updateAnalysis(input);
     toast.success("Analisis diperbarui", { description: input.name });
     setFormOpen(false);
   }
 
   async function handleDeleteAnalysis() {
     try {
-      await deleteAnalysis(analysisId);
+      await deleteAnalysis();
       toast.success("Analisis AHSP dihapus", { description: analysis?.name });
       router.push("/ahsp");
     } catch (caught) {
@@ -129,10 +130,10 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
   async function handleComponentSubmit(input: AhspComponentInput) {
     try {
       if (componentDraft?.id) {
-        await updateComponent(analysisId, componentDraft.id, input);
+        await updateComponent(componentDraft.id, input);
         toast.success("Komponen diperbarui", { description: input.resourceName });
       } else {
-        await addComponent(analysisId, input);
+        await addComponent(input);
         toast.success("Komponen ditambahkan", { description: input.resourceName });
       }
       setComponentDialogOpen(false);
@@ -151,7 +152,7 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
     if (!target) return;
 
     try {
-      await removeComponent(analysisId, target.id);
+      await removeComponent(target.id);
       toast.success("Komponen dihapus", { description: target.resourceName });
     } catch (caught) {
       toast.error("Gagal menghapus komponen", {

@@ -20,8 +20,9 @@ import { calculateItemAmount, calculateRabTotal, sanitizeNumber } from "./rab-ca
 import { buildDisplayRows, hierarchyIndent } from "./rab-hierarchy";
 import { formatVolumeForDisplay } from "./volume-format";
 import { formatDate } from "./format";
+import { slugifyFileName } from "./supabase/shared";
 import type { CellDef } from "jspdf-autotable";
-import type { RabDocumentDetail, RabWorkItem } from "../types";
+import type { RabDocumentDetail } from "../types";
 
 /* -------------------------------------------------------------------------- */
 /*  Ukuran & format                                                           */
@@ -185,19 +186,14 @@ export function buildRabPdfData(detail: RabDocumentDetail): RabPdfData {
 /** `RAB_Renovasi_Rumah_2026.pdf` */
 export function rabPdfFileName(detail: RabDocumentDetail): string {
   const source = detail.projectName || detail.title || "RAB";
-  const slug = source
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^A-Za-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 60);
+  const slug = slugifyFileName(source, "Dokumen", 60);
 
   const year = (detail.date || detail.createdAt || "").slice(0, 4);
   const yearPart = /^\d{4}$/.test(year)
     ? year
     : String(new Date().getFullYear());
 
-  return `RAB_${slug || "Dokumen"}_${yearPart}.pdf`;
+  return `RAB_${slug}_${yearPart}.pdf`;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -940,13 +936,4 @@ export async function downloadRabPdf(
   const doc = await buildRabPdf(detail, options);
   doc.save(fileName);
   return fileName;
-}
-
-/** Dipakai pengujian: ringkas item + total tanpa menyentuh jsPDF. */
-export function summarizeItems(items: RabWorkItem[]) {
-  return {
-    itemCount: items.length,
-    total: calculateRabTotal(items),
-    amounts: items.map((item) => calculateItemAmount(item)),
-  };
 }

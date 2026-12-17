@@ -26,6 +26,7 @@ import { toErrorMessage } from "@/lib/errors";
 import { calculateRabTotal, countFilledItems } from "@/lib/rab-calc";
 import {
   buildAddItemPlacement,
+  buildDisplayRows,
   buildGroupPlacementOptions,
   type HierarchyContext,
 } from "@/lib/rab-hierarchy";
@@ -44,6 +45,9 @@ export function RabEditor({ documentId }: { documentId: string }) {
     error,
     refresh,
     getDocumentDetail,
+    getDocumentItemsStatus,
+    getDocumentItemsError,
+    ensureDocumentItems,
     updateDocument,
     addWorkItem,
     updateWorkItem,
@@ -64,6 +68,16 @@ export function RabEditor({ documentId }: { documentId: string }) {
   const titleWriteRef = useRef<Promise<unknown> | null>(null);
 
   const document = getDocumentDetail(documentId);
+  const itemsStatus = getDocumentItemsStatus(documentId);
+  const itemsError = getDocumentItemsError(documentId);
+  const hasDocument = Boolean(document);
+
+  useEffect(() => {
+    if (status !== "ready" || !hasDocument || itemsStatus !== "idle") return;
+    queueMicrotask(() => {
+      void ensureDocumentItems(documentId).catch(() => {});
+    });
+  }, [status, hasDocument, itemsStatus, documentId, ensureDocumentItems]);
 
   // Reflect the (possibly edited) title in the app header and breadcrumb.
   useSetHeaderOverride({
@@ -72,13 +86,19 @@ export function RabEditor({ documentId }: { documentId: string }) {
   });
 
   const items = useMemo(() => document?.items ?? [], [document]);
+  const displayRows = useMemo(() => buildDisplayRows(items), [items]);
+  const total = useMemo(() => calculateRabTotal(items), [items]);
 
-  // Satu pilihan per kemunculan GROUP; label berulang mendapat id/anchor
-  // berbeda agar penempatan tidak digabung berdasarkan nama.
+  // Hitung opsi penempatan hanya saat salah satu dialog pemilih terbuka agar
+  // tidak memindai seluruh item di setiap ketukan tombol.
   const placementGroups = useMemo(
-    () => buildGroupPlacementOptions(items),
-    [items],
+    () =>
+      pickerOpen || ahspPickerOpen ? buildGroupPlacementOptions(items) : [],
+    [items, pickerOpen, ahspPickerOpen],
   );
+
+  const handleOpenCatalogPicker = useCallback(() => setPickerOpen(true), []);
+  const handleOpenAhspPicker = useCallback(() => setAhspPickerOpen(true), []);
 
   // Ref agar callback stabil (memo baris tabel) tetap membaca item terbaru.
   const itemsRef = useRef(items);
@@ -161,8 +181,8 @@ export function RabEditor({ documentId }: { documentId: string }) {
     return <RabNotFound id={documentId} />;
   }
 
-  const total = calculateRabTotal(items);
-  const filledCount = countFilledItems(items);
+  const itemsReady = itemsStatus === "ready";
+  const filledCount = itemsReady ? countFilledItems(items) : 0;
 
   async function removeItem(item: RabWorkItem) {
     try {
@@ -268,11 +288,22 @@ export function RabEditor({ documentId }: { documentId: string }) {
             </p>
           </div>
           <p className="text-xs text-muted-foreground tabular-nums">
-            {filledCount} dari {items.length} pekerjaan terisi uraian
+            {itemsReady
+              ? `${filledCount} dari ${items.length} pekerjaan terisi uraian`
+              : `${document.itemCount} pekerjaan`}
           </p>
         </div>
 
-        {items.length === 0 ? (
+        {itemsStatus === "error" ? (
+          <DataError
+            message={itemsError ?? "Gagal memuat item pekerjaan."}
+            onRetry={() => {
+              void ensureDocumentItems(documentId).catch(() => {});
+            }}
+          />
+        ) : !itemsReady ? (
+          <ItemsLoading />
+        ) : items.length === 0 ? (
           <div className="rounded-xl border border-border bg-surface shadow-card">
             <EmptyState
               icon={ClipboardList}
@@ -294,11 +325,11 @@ export function RabEditor({ documentId }: { documentId: string }) {
               }
               secondaryAction={
                 <>
-                  <Button variant="secondary" onClick={() => setPickerOpen(true)}>
+                  <Button variant="secondary" onClick={handleOpenCatalogPicker}>
                     <BookOpen />
                     Pilih dari Katalog
                   </Button>
-                  <Button variant="secondary" onClick={() => setAhspPickerOpen(true)}>
+                  <Button variant="secondary" onClick={handleOpenAhspPicker}>
                     <Calculator />
                     Pilih dari AHSP
                   </Button>
@@ -309,19 +340,24 @@ export function RabEditor({ documentId }: { documentId: string }) {
         ) : (
           <WorkItemsTable
             items={items}
+            displayRows={displayRows}
             total={total}
             onChangeItem={handleChangeItem}
             onRemoveItem={handleRemoveItem}
             onAddItem={handleAddItem}
-            onAddFromCatalog={() => setPickerOpen(true)}
-            onAddFromAhsp={() => setAhspPickerOpen(true)}
+            onAddFromCatalog={handleOpenCatalogPicker}
+            onAddFromAhsp={handleOpenAhspPicker}
             autoFocusItemId={pendingFocusItemId}
             onAutoFocusHandled={handleAutoFocusHandled}
           />
         )}
       </section>
 
-      <RabSummary items={items} total={total} />
+      {itemsReady ? (
+        <RabSummary items={items} displayRows={displayRows} total={total} />
+      ) : itemsStatus !== "error" ? (
+        <Skeleton className="h-36 w-full rounded-xl" />
+      ) : null}
 
       {/* Di-mount hanya saat terbuka agar katalog baru diambil ketika dipakai. */}
       {pickerOpen ? (
@@ -396,6 +432,21 @@ function EditorLoading() {
       <Skeleton className="h-8 w-44" />
       <Skeleton className="h-36 w-full rounded-xl" />
       <Skeleton className="h-64 w-full rounded-xl" />
+    </div>
+  );
+}
+
+function ItemsLoading() {
+  return (
+    <div
+      className="space-y-2 rounded-xl border border-border bg-surface p-4 shadow-card"
+      aria-busy="true"
+      aria-label="Memuat item pekerjaan"
+    >
+      <Skeleton className="h-9 w-full" />
+      <Skeleton className="h-9 w-full" />
+      <Skeleton className="h-9 w-full" />
+      <Skeleton className="h-9 w-5/6" />
     </div>
   );
 }

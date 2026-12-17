@@ -6,17 +6,16 @@ import {
   type AhspAnalysisInput,
   type AhspComponentInput,
 } from "@/lib/ahsp";
-import { RAB_UNITS } from "@/lib/rab-calc";
 import type {
   AhspAnalysis,
   AhspAnalysisDetail,
   AhspComponent,
-  RabUnit,
 } from "@/types";
 
 import { getSupabaseClient } from "./client";
 import { mapSupabaseError, type SupabaseErrorLike } from "./errors";
 import { fetchAllPages, type PageResponse } from "./paginate";
+import { asNonNegativeNumber, asText, asUnit } from "./shared";
 
 /**
  * Akses data AHSP (`public.ahsp_analyses` + `public.ahsp_components`).
@@ -47,19 +46,6 @@ export interface AhspComponentRow {
   unit_price: number | string;
   created_at: string;
   updated_at: string;
-}
-
-function asText(value: string | null | undefined) {
-  return value ?? "";
-}
-
-function asNonNegativeNumber(value: number | string | null | undefined) {
-  const parsed = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-}
-
-function asUnit(value: string): RabUnit {
-  return RAB_UNITS.includes(value as RabUnit) ? (value as RabUnit) : "unit";
 }
 
 export function mapAhspAnalysisRow(row: AhspAnalysisRow): AhspAnalysis {
@@ -171,6 +157,58 @@ export async function fetchAhspAnalyses(): Promise<AhspAnalysisDetail[]> {
       components: componentsByAnalysis.get(analysis.id) ?? [],
     };
   });
+}
+
+/** Satu analisis AHSP beserta seluruh komponennya, atau `null` bila tidak ada. */
+export async function fetchAhspAnalysisById(
+  id: string,
+): Promise<AhspAnalysisDetail | null> {
+  const supabase = getSupabaseClient();
+
+  const analysisPromise = supabase
+    .from("ahsp_analyses")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+
+  const componentPage = async (
+    from: number,
+    to: number,
+  ): Promise<PageResponse<AhspComponentRow>> => {
+    const { data, error } = await supabase
+      .from("ahsp_components")
+      .select("*")
+      .eq("analysis_id", id)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to);
+    return { data: (data as AhspComponentRow[] | null) ?? null, error };
+  };
+
+  const [analysisResult, componentResult] = await Promise.allSettled([
+    analysisPromise,
+    fetchAllPages<AhspComponentRow>("komponen AHSP", componentPage),
+  ]);
+
+  if (analysisResult.status === "rejected") {
+    throw analysisResult.reason;
+  }
+
+  const { data: analysisRow, error: analysisError } = analysisResult.value;
+  if (analysisError) {
+    if (analysisError.code === "22P02") return null;
+    throw ahspError("memuat analisis AHSP", analysisError);
+  }
+  if (!analysisRow) return null;
+
+  if (componentResult.status === "rejected") {
+    throw componentResult.reason;
+  }
+
+  return {
+    ...mapAhspAnalysisRow(analysisRow as AhspAnalysisRow),
+    components: componentResult.value.map(mapAhspComponentRow),
+  };
 }
 
 /* -------------------------------------------------------------------------- */

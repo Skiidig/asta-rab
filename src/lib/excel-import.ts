@@ -1371,24 +1371,26 @@ export function classifyImportMatrix(
   }
 
   /* --- Ambiguitas: judul yang tidak memiliki item di bawahnya ---------- */
+  // Satu lintasan balik O(n): hasItemAtLevel[L] bernilai true bila ada `item`
+  // setelah indeks saat ini sebelum heading lain berlevel <= L.
   const headingLevel: Record<string, number> = { group: 1, subgroup: 2, item_group: 3 };
-  for (let index = 0; index < rows.length; index += 1) {
+  const hasItemAtLevel = [false, false, false, false];
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
+    if (row.kind === "item") {
+      hasItemAtLevel[1] = true;
+      hasItemAtLevel[2] = true;
+      hasItemAtLevel[3] = true;
+      continue;
+    }
+
     const level = headingLevel[row.kind];
     if (!level) continue;
 
-    let hasChild = false;
-    for (let next = index + 1; next < rows.length; next += 1) {
-      const candidate = rows[next];
-      const nextLevel = headingLevel[candidate.kind];
-      if (nextLevel && nextLevel <= level) break;
-      if (candidate.kind === "item") {
-        hasChild = true;
-        break;
-      }
+    if (!hasItemAtLevel[level]) row.ambiguous = true;
+    for (let deeper = level; deeper <= 3; deeper += 1) {
+      hasItemAtLevel[deeper] = false;
     }
-
-    if (!hasChild) row.ambiguous = true;
   }
 
   /* --- Catatan agregat -------------------------------------------------- */

@@ -8,10 +8,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { toErrorMessage } from "@/lib/errors";
 import { useAuth } from "@/components/providers/auth-provider";
+import { calculateItemAmount } from "@/lib/rab-calc";
 import {
   getLegacyMigrationSummary,
   markLegacyMigrationComplete,
@@ -35,6 +37,7 @@ import {
   deleteProjectRecord,
   deleteWorkItemRecord,
   EMPTY_WORKSPACE,
+  fetchDocumentItems,
   fetchWorkItemRecord,
   fetchWorkspace,
   insertWorkItemsRecord,
@@ -103,9 +106,181 @@ export interface ImportDocumentInput {
 
 export type LoadStatus = "loading" | "ready" | "error";
 
+export type DocumentItemsStatus = "idle" | "loading" | "ready" | "error";
+
+interface DocumentItemsLoadEntry {
+  status: DocumentItemsStatus;
+  error: string | null;
+}
+
 export interface MigrationOutcome extends LegacyMigrationSummary {
   /** `false` when the local marker could not be written. */
   markerSaved: boolean;
+}
+
+const SAVED_STATE: DocumentSaveState = { phase: "saved" };
+const getServerSaveState = () => SAVED_STATE;
+
+/**
+ * Store eksternal ringan untuk status penyimpanan per dokumen.
+ *
+ * Dipisahkan dari state React `DataProvider` agar transisi status autosave
+ * (`saved → pending → saving → saved`) hanya merender ulang komponen indikator
+ * (`useDocumentSaveState`), bukan seluruh pohon `DataContext`.
+ */
+class SaveStateStore {
+  private readonly states = new Map<string, DocumentSaveState>();
+  private readonly listeners = new Set<() => void>();
+
+  get(documentId: string): DocumentSaveState {
+    return this.states.get(documentId) ?? SAVED_STATE;
+  }
+
+  set(documentId: string, next: DocumentSaveState) {
+    const current = this.states.get(documentId);
+    if (
+      current?.phase === next.phase &&
+      current?.message === next.message
+    ) {
+      return;
+    }
+
+    if (next.phase === "saved" && !next.message) {
+      if (!current) return;
+      this.states.delete(documentId);
+    } else {
+      this.states.set(documentId, next);
+    }
+
+    this.emit();
+  }
+
+  delete(documentId: string) {
+    if (!this.states.delete(documentId)) return;
+    this.emit();
+  }
+
+  clear() {
+    if (this.states.size === 0) return;
+    this.states.clear();
+    this.emit();
+  }
+
+  hasUnsaved(): boolean {
+    for (const entry of this.states.values()) {
+      if (entry.phase !== "saved") return true;
+    }
+    return false;
+  }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  private emit() {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
+function clampNonNegativeTotal(value: number): number {
+  if (!Number.isFinite(value) || value <= 0 || Math.abs(value) < 1e-12) {
+    return 0;
+  }
+  return value;
+}
+
+/**
+ * Pembaruan O(1) untuk satu baris item pekerjaan.
+ *
+ * Hanya memperbarui item target, total dokumen target, dan `totalRab` proyek
+ * induknya memakai selisih (delta) tanpa memindai seluruh item atau membuat
+ * salinan dokumen/proyek lain yang tidak tersentuh.
+ */
+function applySingleItemUpdate(
+  state: WorkspaceData,
+  documentId: string,
+  itemId: string,
+  nextItemFor: (current: RabWorkItem) => RabWorkItem,
+): WorkspaceData {
+  const items = state.items[documentId];
+  if (!items) return state;
+
+  const itemIndex = items.findIndex((entry) => entry.id === itemId);
+  if (itemIndex === -1) return state;
+
+  const previousItem = items[itemIndex];
+  const updatedItem = nextItemFor(previousItem);
+  if (updatedItem === previousItem) return state;
+
+  const nextItemsList = items.slice();
+  nextItemsList[itemIndex] = updatedItem;
+
+  const nextItems: Record<string, RabWorkItem[]> = {
+    ...state.items,
+    [documentId]: nextItemsList,
+  };
+
+  const delta =
+    calculateItemAmount(updatedItem) - calculateItemAmount(previousItem);
+
+  if (delta === 0) {
+    return {
+      ...state,
+      items: nextItems,
+    };
+  }
+
+  const docIndex = state.documents.findIndex(
+    (entry) => entry.id === documentId,
+  );
+  if (docIndex === -1) {
+    return {
+      ...state,
+      items: nextItems,
+    };
+  }
+
+  const previousDoc = state.documents[docIndex];
+  const baseDocTotal = Number.isFinite(previousDoc.total)
+    ? previousDoc.total
+    : 0;
+  const nextDocTotal = clampNonNegativeTotal(baseDocTotal + delta);
+  const appliedDelta = nextDocTotal - baseDocTotal;
+
+  const nextDocuments = state.documents.slice();
+  nextDocuments[docIndex] = {
+    ...previousDoc,
+    total: nextDocTotal,
+  };
+
+  let nextProjects = state.projects;
+  if (appliedDelta !== 0) {
+    const projectIndex = state.projects.findIndex(
+      (entry) => entry.id === previousDoc.projectId,
+    );
+    if (projectIndex !== -1) {
+      const previousProject = state.projects[projectIndex];
+      const baseProjectTotal = Number.isFinite(previousProject.totalRab)
+        ? previousProject.totalRab
+        : 0;
+      nextProjects = state.projects.slice();
+      nextProjects[projectIndex] = {
+        ...previousProject,
+        totalRab: clampNonNegativeTotal(baseProjectTotal + appliedDelta),
+      };
+    }
+  }
+
+  return {
+    projects: nextProjects,
+    documents: nextDocuments,
+    items: nextItems,
+  };
 }
 
 interface DataContextValue {
@@ -122,6 +297,12 @@ interface DataContextValue {
   getDocument: (id: string) => RabDocument | undefined;
   getDocumentsForProject: (projectId: string) => RabDocument[];
   getDocumentDetail: (id: string) => RabDocumentDetail | undefined;
+  /** Muat item satu dokumen secara malas (dengan deduplikasi permintaan). */
+  ensureDocumentItems: (documentId: string) => Promise<RabWorkItem[]>;
+  /** Pastikan item sejumlah dokumen sudah termuat ke memori. */
+  ensureDocumentsLoaded: (documentIds: string[]) => Promise<void>;
+  getDocumentItemsStatus: (documentId: string) => DocumentItemsStatus;
+  getDocumentItemsError: (documentId: string) => string | null;
   createProject: (input: ProjectInput) => Promise<Project>;
   updateProject: (id: string, input: ProjectInput) => Promise<Project>;
   deleteProject: (id: string) => Promise<{ deletedDocuments: number }>;
@@ -164,6 +345,7 @@ interface DataContextValue {
 }
 
 const DataContext = createContext<DataContextValue | null>(null);
+const SaveStateStoreContext = createContext<SaveStateStore | null>(null);
 
 function readDocumentDetail(
   workspace: WorkspaceData,
@@ -199,21 +381,23 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     null,
   );
 
+  const [itemLoadStates, setItemLoadStates] = useState<
+    Record<string, DocumentItemsLoadEntry>
+  >({});
+  const [saveStateStore] = useState(() => new SaveStateStore());
+
   const workspaceRef = useRef(workspace);
   const migrationDismissedRef = useRef(false);
   const loadTokenRef = useRef(0);
   const userIdRef = useRef<string | undefined>(user?.id);
-  const [saveStates, setSaveStates] = useState<Record<string, DocumentSaveState>>({});
-  const saveStatesRef = useRef(saveStates);
+  const inFlightItemLoadsRef = useRef<Map<string, Promise<RabWorkItem[]>>>(
+    new Map(),
+  );
   const queueRef = useRef<SaveQueue | null>(null);
 
   useEffect(() => {
     userIdRef.current = user?.id;
   }, [user?.id]);
-
-  useEffect(() => {
-    saveStatesRef.current = saveStates;
-  }, [saveStates]);
 
   const commit = useCallback(
     (updater: (current: WorkspaceData) => WorkspaceData) => {
@@ -225,7 +409,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   );
 
   /**
-   * Fetch the workspace and store the result.
+   * Fetch the workspace summary and store the result.
    *
    * Deliberately performs no synchronous state update before the first `await`:
    * React forbids setting state synchronously from an effect body, and the
@@ -234,12 +418,14 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
    */
   const load = useCallback(async () => {
     const token = ++loadTokenRef.current;
+    inFlightItemLoadsRef.current.clear();
     try {
       const data = await fetchWorkspace();
       if (loadTokenRef.current !== token) return;
 
       workspaceRef.current = data;
       setWorkspace(data);
+      setItemLoadStates({});
       setStatus("ready");
       setError(null);
 
@@ -255,6 +441,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       );
       workspaceRef.current = EMPTY_WORKSPACE;
       setWorkspace(EMPTY_WORKSPACE);
+      setItemLoadStates({});
       setStatus("error");
       setError(message);
     }
@@ -276,15 +463,16 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     loadTokenRef.current += 1;
     migrationDismissedRef.current = false;
     queueRef.current?.clearAll();
-    saveStatesRef.current = {};
-    setSaveStates({});
+    saveStateStore.clear();
+    inFlightItemLoadsRef.current.clear();
 
     workspaceRef.current = EMPTY_WORKSPACE;
     setWorkspace(EMPTY_WORKSPACE);
+    setItemLoadStates({});
     setStatus("loading");
     setError(null);
     setMigration(null);
-  }, []);
+  }, [saveStateStore]);
 
   useEffect(() => {
     if (authStatus === "authenticated") {
@@ -311,18 +499,148 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
    */
   const resync = useCallback(async () => {
     const token = ++loadTokenRef.current;
+    inFlightItemLoadsRef.current.clear();
     try {
       const data = await fetchWorkspace();
       if (loadTokenRef.current !== token) return;
 
       workspaceRef.current = data;
       setWorkspace(data);
+      setItemLoadStates({});
       setStatus("ready");
       setError(null);
     } catch {
       // Keep the current data; the next explicit refresh will report errors.
     }
   }, []);
+
+  /**
+   * Muat item pekerjaan satu dokumen secara malas (lazy) dengan deduplikasi
+   * permintaan yang sedang berjalan. Respons basi setelah logout/refresh
+   * diabaikan lewat `loadTokenRef`.
+   */
+  const ensureDocumentItems = useCallback(
+    (documentId: string): Promise<RabWorkItem[]> => {
+      if (!documentId) return Promise.resolve([]);
+
+      const cached = workspaceRef.current.items[documentId];
+      if (Array.isArray(cached)) {
+        return Promise.resolve(cached);
+      }
+
+      const existingRequest = inFlightItemLoadsRef.current.get(documentId);
+      if (existingRequest) {
+        return existingRequest;
+      }
+
+      const token = loadTokenRef.current;
+      setItemLoadStates((previous) => {
+        const current = previous[documentId];
+        if (current?.status === "loading" && current.error === null) {
+          return previous;
+        }
+        return {
+          ...previous,
+          [documentId]: { status: "loading", error: null },
+        };
+      });
+
+      const request = (async (): Promise<RabWorkItem[]> => {
+        try {
+          const fetched = await fetchDocumentItems(documentId);
+          if (loadTokenRef.current !== token) {
+            return workspaceRef.current.items[documentId] ?? [];
+          }
+          if (!Array.isArray(fetched)) {
+            throw new Error(
+              "Item dokumen sumber belum termuat. Muat ulang halaman lalu coba lagi.",
+            );
+          }
+
+          if (
+            workspaceRef.current.documents.some(
+              (entry) => entry.id === documentId,
+            )
+          ) {
+            commit((state) => {
+              if (Array.isArray(state.items[documentId])) return state;
+              return {
+                ...state,
+                items: {
+                  ...state.items,
+                  [documentId]: fetched,
+                },
+              };
+            });
+          }
+
+          setItemLoadStates((previous) => {
+            const current = previous[documentId];
+            if (current?.status === "ready" && current.error === null) {
+              return previous;
+            }
+            return {
+              ...previous,
+              [documentId]: { status: "ready", error: null },
+            };
+          });
+
+          return workspaceRef.current.items[documentId] ?? fetched;
+        } catch (caught) {
+          if (loadTokenRef.current === token) {
+            const message = toErrorMessage(
+              caught,
+              "Gagal memuat item pekerjaan. Silakan coba lagi.",
+            );
+            setItemLoadStates((previous) => ({
+              ...previous,
+              [documentId]: { status: "error", error: message },
+            }));
+          }
+          throw caught;
+        }
+      })();
+
+      inFlightItemLoadsRef.current.set(documentId, request);
+      void request
+        .finally(() => {
+          if (inFlightItemLoadsRef.current.get(documentId) === request) {
+            inFlightItemLoadsRef.current.delete(documentId);
+          }
+        })
+        .catch(() => {
+          // Kegagalan tetap diamati pemanggil `request`.
+        });
+
+      return request;
+    },
+    [commit],
+  );
+
+  const ensureDocumentsLoaded = useCallback(
+    async (documentIds: string[]) => {
+      const uniqueIds = Array.from(new Set(documentIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return;
+      await Promise.all(uniqueIds.map((id) => ensureDocumentItems(id)));
+    },
+    [ensureDocumentItems],
+  );
+
+  const getDocumentItemsStatus = useCallback(
+    (documentId: string): DocumentItemsStatus => {
+      if (Array.isArray(workspace.items[documentId])) return "ready";
+      return itemLoadStates[documentId]?.status ?? "idle";
+    },
+    [workspace.items, itemLoadStates],
+  );
+
+  const getDocumentItemsError = useCallback(
+    (documentId: string): string | null => {
+      if (Array.isArray(workspace.items[documentId])) return null;
+      return itemLoadStates[documentId]?.error ?? null;
+    },
+    [workspace.items, itemLoadStates],
+  );
 
   /**
    * Antrean penyimpanan per dokumen. Dibuat sekali; orkestrasi (debounce,
@@ -363,47 +681,34 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         onChanged: (documentId) => {
           const queue = queueRef.current;
           if (!queue) return;
-          const next = queue.snapshot(documentId);
-          setSaveStates((previous) => {
-            const current = previous[documentId];
-            if (
-              current?.phase === next.phase &&
-              current?.message === next.message
-            ) {
-              return previous;
-            }
-            const updated = { ...previous, [documentId]: next };
-            saveStatesRef.current = updated;
-            return updated;
-          });
+          saveStateStore.set(documentId, queue.snapshot(documentId));
         },
         onItemUpdated: (documentId, updated) => {
-          commit((state) => {
-            const items = state.items[documentId];
-            const current = items?.find((entry) => entry.id === updated.id);
-            if (!items || !current) return state;
-            if (
-              current.description === updated.description &&
-              current.volume === updated.volume &&
-              current.unit === updated.unit &&
-              current.unitPrice === updated.unitPrice &&
-              current.groupName === updated.groupName &&
-              current.subgroupName === updated.subgroupName &&
-              current.itemGroupName === updated.itemGroupName &&
-              current.sortOrder === updated.sortOrder
-            ) {
-              return state;
-            }
-            return {
-              ...state,
-              items: {
-                ...state.items,
-                [documentId]: items.map((entry) =>
-                  entry.id === updated.id ? updated : entry,
-                ),
-              },
-            };
-          });
+          const currentState = workspaceRef.current;
+          const nextState = applySingleItemUpdate(
+            currentState,
+            documentId,
+            updated.id,
+            (current) => {
+              if (
+                current.description === updated.description &&
+                current.volume === updated.volume &&
+                current.unit === updated.unit &&
+                current.unitPrice === updated.unitPrice &&
+                current.groupName === updated.groupName &&
+                current.subgroupName === updated.subgroupName &&
+                current.itemGroupName === updated.itemGroupName &&
+                current.sortOrder === updated.sortOrder
+              ) {
+                return current;
+              }
+              return updated;
+            },
+          );
+          if (nextState !== currentState) {
+            workspaceRef.current = nextState;
+            setWorkspace(nextState);
+          }
         },
         onItemRecovered: appendWorkItem,
         onItemDeleted: (documentId, itemId) => {
@@ -439,7 +744,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     );
 
     return queueRef.current;
-  }, [commit]);
+  }, [commit, saveStateStore]);
 
   /** Best effort for item and metadata writes while the browser still runs. */
   const flushPendingWrites = useCallback(() => {
@@ -491,21 +796,32 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const getExportSnapshot = useCallback(
     async (documentId: string) => {
+      if (
+        workspaceRef.current.documents.some((entry) => entry.id === documentId)
+      ) {
+        await ensureDocumentsLoaded([documentId]);
+      }
       const snapshot = await flushAndReadWorkspace([documentId]);
       return readDocumentDetail(snapshot, documentId);
     },
-    [flushAndReadWorkspace],
+    [ensureDocumentsLoaded, flushAndReadWorkspace],
   );
 
   const getComparisonSnapshot = useCallback(
     async (baselineId: string, comparisonId: string) => {
+      const existingIds = [baselineId, comparisonId].filter((id) =>
+        workspaceRef.current.documents.some((entry) => entry.id === id),
+      );
+      if (existingIds.length > 0) {
+        await ensureDocumentsLoaded(existingIds);
+      }
       const snapshot = await flushAndReadWorkspace([baselineId, comparisonId]);
       return [
         readDocumentDetail(snapshot, baselineId),
         readDocumentDetail(snapshot, comparisonId),
       ] as const;
     },
-    [flushAndReadWorkspace],
+    [ensureDocumentsLoaded, flushAndReadWorkspace],
   );
 
   useEffect(() => {
@@ -516,9 +832,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       const hasUnsaved =
         Boolean(queueRef.current?.hasUnsavedChanges()) ||
-        Object.values(saveStatesRef.current).some(
-          (entry) => entry.phase !== "saved",
-        );
+        saveStateStore.hasUnsaved();
       if (!hasUnsaved) return;
       event.preventDefault();
       event.returnValue = "";
@@ -534,7 +848,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       flushPendingWrites();
     };
-  }, [flushPendingWrites]);
+  }, [flushPendingWrites, saveStateStore]);
 
   const getProject = useCallback(
     (id: string) => workspace.projects.find((project) => project.id === id),
@@ -623,11 +937,19 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       // Batalkan antrean untuk dokumen yang ikut terhapus.
       for (const documentId of documentIds) {
         queueRef.current?.clearDocument(documentId);
+        saveStateStore.delete(documentId);
+        inFlightItemLoadsRef.current.delete(documentId);
       }
-      setSaveStates((previous) => {
+      setItemLoadStates((previous) => {
+        let changed = false;
         const next = { ...previous };
-        for (const documentId of documentIds) delete next[documentId];
-        return next;
+        for (const documentId of documentIds) {
+          if (documentId in next) {
+            delete next[documentId];
+            changed = true;
+          }
+        }
+        return changed ? next : previous;
       });
 
       commit((state) => {
@@ -646,7 +968,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
       return { deletedDocuments: documentIds.size };
     },
-    [commit],
+    [commit, saveStateStore],
   );
 
   /* ---------------------------------------------------------------------- */
@@ -711,7 +1033,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       }
 
       queueRef.current?.clearDocument(id);
-      setSaveStates((previous) => {
+      saveStateStore.delete(id);
+      inFlightItemLoadsRef.current.delete(id);
+      setItemLoadStates((previous) => {
+        if (!(id in previous)) return previous;
         const next = { ...previous };
         delete next[id];
         return next;
@@ -729,7 +1054,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    [commit],
+    [commit, saveStateStore],
   );
 
   const duplicateDocument = useCallback(
@@ -738,6 +1063,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         throw new Error(
           "Data dokumen belum siap. Tunggu sampai halaman selesai dimuat lalu coba lagi.",
         );
+      }
+
+      if (workspaceRef.current.documents.some((document) => document.id === id)) {
+        await ensureDocumentsLoaded([id]);
       }
 
       const workspace = await flushAndReadWorkspace([id]);
@@ -788,7 +1117,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         throw caught;
       }
     },
-    [commit, flushAndReadWorkspace, resync, status],
+    [commit, ensureDocumentsLoaded, flushAndReadWorkspace, resync, status],
   );
 
   /* ---------------------------------------------------------------------- */
@@ -930,24 +1259,21 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       itemId: string,
       patch: Partial<RabWorkItem>,
     ) => {
-      commit((state) => {
-        const items = state.items[documentId];
-        if (!items?.some((item) => item.id === itemId)) return state;
-
-        return {
-          ...state,
-          items: {
-            ...state.items,
-            [documentId]: items.map((item) =>
-              item.id === itemId ? { ...item, ...patch } : item,
-            ),
-          },
-        };
-      });
+      const currentState = workspaceRef.current;
+      const nextState = applySingleItemUpdate(
+        currentState,
+        documentId,
+        itemId,
+        (current) => ({ ...current, ...patch }),
+      );
+      if (nextState !== currentState) {
+        workspaceRef.current = nextState;
+        setWorkspace(nextState);
+      }
 
       getQueue().updateItem(documentId, itemId, patch);
     },
-    [commit, getQueue],
+    [getQueue],
   );
 
   const removeWorkItem = useCallback(
@@ -956,9 +1282,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   );
 
   const getDocumentSaveState = useCallback(
-    (documentId: string): DocumentSaveState =>
-      saveStates[documentId] ?? { phase: "saved" },
-    [saveStates],
+    (documentId: string): DocumentSaveState => saveStateStore.get(documentId),
+    [saveStateStore],
   );
 
   /**
@@ -1018,6 +1343,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       getDocument,
       getDocumentsForProject,
       getDocumentDetail,
+      ensureDocumentItems,
+      ensureDocumentsLoaded,
+      getDocumentItemsStatus,
+      getDocumentItemsError,
       createProject,
       updateProject,
       deleteProject,
@@ -1048,6 +1377,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       getDocument,
       getDocumentsForProject,
       getDocumentDetail,
+      ensureDocumentItems,
+      ensureDocumentsLoaded,
+      getDocumentItemsStatus,
+      getDocumentItemsError,
       createProject,
       updateProject,
       deleteProject,
@@ -1067,7 +1400,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     ],
   );
 
-  return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
+  return (
+    <DataContext.Provider value={value}>
+      <SaveStateStoreContext.Provider value={saveStateStore}>
+        {children}
+      </SaveStateStoreContext.Provider>
+    </DataContext.Provider>
+  );
 }
 
 export function useData() {
@@ -1076,4 +1415,16 @@ export function useData() {
     throw new Error("useData must be used inside <DataProvider>.");
   }
   return context;
+}
+
+export function useDocumentSaveState(documentId: string): DocumentSaveState {
+  const store = useContext(SaveStateStoreContext);
+  if (!store) {
+    throw new Error("useDocumentSaveState must be used inside <DataProvider>.");
+  }
+  return useSyncExternalStore(
+    store.subscribe,
+    () => store.get(documentId),
+    getServerSaveState,
+  );
 }

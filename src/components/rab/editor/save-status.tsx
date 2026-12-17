@@ -9,7 +9,10 @@ import {
   RotateCcw,
 } from "lucide-react";
 
-import { useData } from "@/components/providers/data-provider";
+import {
+  useData,
+  useDocumentSaveState,
+} from "@/components/providers/data-provider";
 import { Button } from "@/components/ui/button";
 import type { DocumentSavePhase } from "@/lib/save-status";
 import { cn } from "@/lib/utils";
@@ -44,8 +47,8 @@ const SAVE_META: Record<
  * mengandalkan warna saja.
  */
 export function SaveStatusIndicator({ documentId }: { documentId: string }) {
-  const { getDocumentSaveState, retryDocumentSave } = useData();
-  const state = getDocumentSaveState(documentId);
+  const { retryDocumentSave } = useData();
+  const state = useDocumentSaveState(documentId);
   const [retrying, setRetrying] = useState(false);
 
   async function handleRetry() {

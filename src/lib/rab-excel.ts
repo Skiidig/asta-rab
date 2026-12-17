@@ -15,6 +15,7 @@ import {
   type CompanyProfile,
 } from "./profile";
 import { buildDisplayRows, hierarchyIndent } from "./rab-hierarchy";
+import { slugifyFileName } from "./supabase/shared";
 import type { RabDocumentDetail, RabWorkItem } from "../types";
 
 /**
@@ -112,12 +113,7 @@ export function sanitizeExcelText(value: string): string {
 /** `RAB_Renovasi_Rumah_2026.xlsx` */
 export function rabExcelFileName(detail: RabDocumentDetail): string {
   const source = detail.projectName || detail.title || "RAB";
-  const slug = source
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^A-Za-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 60);
+  const slug = slugifyFileName(source, "Dokumen", 60);
 
   const yearSource = detail.date || detail.createdAt || "";
   const year = yearSource.slice(0, 4);
@@ -125,12 +121,7 @@ export function rabExcelFileName(detail: RabDocumentDetail): string {
     ? year
     : String(new Date().getFullYear());
 
-  return `RAB_${slug || "Dokumen"}_${yearPart}.xlsx`;
-}
-
-export interface RabExcelOptions {
-  /** Disiapkan untuk pengujian: mengembalikan buffer, bukan mengunduh. */
-  buffer?: boolean;
+  return `RAB_${slug}_${yearPart}.xlsx`;
 }
 
 export type ExcelJsModule = typeof import("exceljs");

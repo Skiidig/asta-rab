@@ -406,7 +406,25 @@ create policy "ahsp_components_delete_own" on public.ahsp_components
   );
 
 -- ----------------------------------------------------------------------------
--- Hak akses tabel
+-- View ringkasan dokumen RAB (PostgreSQL 15+, security_invoker = true)
+-- ----------------------------------------------------------------------------
+
+create or replace view public.rab_document_summaries
+with (security_invoker = true) as
+select
+  d.id,
+  d.project_id,
+  d.title,
+  d.date,
+  d.created_at,
+  count(i.id)::bigint as item_count,
+  coalesce(sum(i.volume * i.unit_price), 0)::numeric as total
+from public.rab_documents d
+left join public.rab_items i on i.rab_id = d.id
+group by d.id, d.project_id, d.title, d.date, d.created_at;
+
+-- ----------------------------------------------------------------------------
+-- Hak akses tabel & view
 -- ----------------------------------------------------------------------------
 
 revoke all on table public.projects        from anon;
@@ -415,6 +433,7 @@ revoke all on table public.rab_items       from anon;
 revoke all on table public.price_catalog   from anon;
 revoke all on table public.ahsp_analyses   from anon;
 revoke all on table public.ahsp_components from anon;
+revoke all on public.rab_document_summaries from anon;
 
 grant select, insert, update, delete on table public.projects        to authenticated;
 grant select, insert, update, delete on table public.rab_documents   to authenticated;
@@ -422,6 +441,7 @@ grant select, insert, update, delete on table public.rab_items       to authenti
 grant select, insert, update, delete on table public.price_catalog   to authenticated;
 grant select, insert, update, delete on table public.ahsp_analyses   to authenticated;
 grant select, insert, update, delete on table public.ahsp_components to authenticated;
+grant select on public.rab_document_summaries to authenticated;
 
 grant all on table public.projects        to service_role;
 grant all on table public.rab_documents   to service_role;
@@ -429,3 +449,4 @@ grant all on table public.rab_items       to service_role;
 grant all on table public.price_catalog   to service_role;
 grant all on table public.ahsp_analyses   to service_role;
 grant all on table public.ahsp_components to service_role;
+grant select on public.rab_document_summaries to service_role;

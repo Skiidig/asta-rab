@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 
 import { useAuth } from "@/components/providers/auth-provider";
 
@@ -22,24 +29,107 @@ function sortByName(items: CatalogItem[]) {
   );
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Cache memori per pengguna + deduplikasi permintaan                        */
+/* -------------------------------------------------------------------------- */
+
+let activeOwnerId: string | null = null;
+const catalogCache = new Map<string, CatalogItem[]>();
+const catalogInFlight = new Map<string, Promise<CatalogItem[]>>();
+const catalogListeners = new Set<(items: CatalogItem[]) => void>();
+
+function syncCatalogOwner(userId: string | undefined) {
+  const nextOwner = userId ?? null;
+  if (activeOwnerId === nextOwner) return;
+
+  activeOwnerId = nextOwner;
+  for (const key of catalogCache.keys()) {
+    if (key !== nextOwner) catalogCache.delete(key);
+  }
+  for (const key of catalogInFlight.keys()) {
+    if (key !== nextOwner) catalogInFlight.delete(key);
+  }
+}
+
+function notifyCatalogListeners(items: CatalogItem[]) {
+  for (const listener of catalogListeners) {
+    listener(items);
+  }
+}
+
+function fetchCatalogDeduped(
+  userId: string,
+  force: boolean,
+): Promise<CatalogItem[]> {
+  if (!force) {
+    const cached = catalogCache.get(userId);
+    if (cached) return Promise.resolve(cached);
+
+    const existing = catalogInFlight.get(userId);
+    if (existing) return existing;
+  }
+
+  const request = fetchCatalogItems().then(
+    (data) => {
+      if (catalogInFlight.get(userId) === request) {
+        catalogInFlight.delete(userId);
+      }
+      if (activeOwnerId === userId) {
+        catalogCache.set(userId, data);
+        notifyCatalogListeners(data);
+      }
+      return data;
+    },
+    (error) => {
+      if (catalogInFlight.get(userId) === request) {
+        catalogInFlight.delete(userId);
+      }
+      throw error;
+    },
+  );
+
+  catalogInFlight.set(userId, request);
+  return request;
+}
+
+function commitCatalogMutation(
+  userId: string | undefined,
+  updater: (current: CatalogItem[]) => CatalogItem[],
+  fallbackSetItems: Dispatch<SetStateAction<CatalogItem[]>>,
+) {
+  if (userId && activeOwnerId === userId) {
+    const base = catalogCache.get(userId) ?? [];
+    const next = updater(base);
+    catalogCache.set(userId, next);
+    notifyCatalogListeners(next);
+    return;
+  }
+  fallbackSetItems(updater);
+}
+
 /**
  * State katalog harga untuk satu layar.
  *
- * Dimuat saat komponen dipasang (halaman katalog atau dialog pemilih), dan
- * setiap mutasi menulis ke Supabase lebih dulu baru memperbarui state. RLS
- * memastikan hanya katalog milik pengguna yang masuk.
+ * Memakai cache memori berdasar `user.id` sehingga perpindahan antar-halaman
+ * dan pembukaan dialog pemilih tidak memicu fetch ulang. Setiap mutasi menulis
+ * ke Supabase lebih dulu, lalu memperbarui cache dan seluruh subscriber aktif.
  */
 export function useCatalog() {
   const { user } = useAuth();
-  const [items, setItems] = useState<CatalogItem[]>([]);
-  const [status, setStatus] = useState<CatalogStatus>("loading");
+  const userId = user?.id;
+
+  const initialCached = userId ? catalogCache.get(userId) : undefined;
+  const [items, setItems] = useState<CatalogItem[]>(() => initialCached ?? []);
+  const [status, setStatus] = useState<CatalogStatus>(() =>
+    initialCached ? "ready" : "loading",
+  );
   const [error, setError] = useState<string | null>(null);
   const loadTokenRef = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (targetUserId: string, force: boolean) => {
     const token = ++loadTokenRef.current;
     try {
-      const data = await fetchCatalogItems();
+      const data = await fetchCatalogDeduped(targetUserId, force);
       if (loadTokenRef.current !== token) return;
       setItems(data);
       setStatus("ready");
@@ -52,44 +142,93 @@ export function useCatalog() {
   }, []);
 
   const refresh = useCallback(async () => {
+    if (!userId) return;
     setStatus("loading");
     setError(null);
-    await load();
-  }, [load]);
+    await load(userId, true);
+  }, [load, userId]);
 
   useEffect(() => {
+    syncCatalogOwner(userId);
+
+    if (!userId) {
+      queueMicrotask(() => {
+        setItems([]);
+        setStatus("loading");
+        setError(null);
+      });
+      return () => {
+        loadTokenRef.current += 1;
+      };
+    }
+
+    const listener = (next: CatalogItem[]) => {
+      setItems(next);
+      setStatus("ready");
+      setError(null);
+    };
+    catalogListeners.add(listener);
+
+    const cached = catalogCache.get(userId);
     // Dijadwalkan di luar body effect agar tidak memicu cascading render
     // (react-hooks/set-state-in-effect).
     queueMicrotask(() => {
-      setItems([]);
-      setStatus("loading");
-      setError(null);
-      void load();
+      if (cached) {
+        setItems(cached);
+        setStatus("ready");
+        setError(null);
+      } else {
+        setItems([]);
+        setStatus("loading");
+        setError(null);
+        void load(userId, false);
+      }
     });
 
     return () => {
       loadTokenRef.current += 1;
+      catalogListeners.delete(listener);
     };
-  }, [load, user?.id]);
+  }, [load, userId]);
 
-  const createItem = useCallback(async (input: CatalogItemInput) => {
-    const created = await createCatalogItemRecord(input);
-    setItems((current) => sortByName([...current, created]));
-    return created;
-  }, []);
+  const createItem = useCallback(
+    async (input: CatalogItemInput) => {
+      const created = await createCatalogItemRecord(input);
+      commitCatalogMutation(
+        userId,
+        (current) => sortByName([...current, created]),
+        setItems,
+      );
+      return created;
+    },
+    [userId],
+  );
 
-  const updateItem = useCallback(async (id: string, input: CatalogItemInput) => {
-    const updated = await updateCatalogItemRecord(id, input);
-    setItems((current) =>
-      sortByName(current.map((item) => (item.id === id ? updated : item))),
-    );
-    return updated;
-  }, []);
+  const updateItem = useCallback(
+    async (id: string, input: CatalogItemInput) => {
+      const updated = await updateCatalogItemRecord(id, input);
+      commitCatalogMutation(
+        userId,
+        (current) =>
+          sortByName(current.map((item) => (item.id === id ? updated : item))),
+        setItems,
+      );
+      return updated;
+    },
+    [userId],
+  );
 
-  const deleteItem = useCallback(async (id: string) => {
-    await deleteCatalogItemRecord(id);
-    setItems((current) => current.filter((item) => item.id !== id));
-  }, []);
+  const deleteItem = useCallback(
+    async (id: string) => {
+      await deleteCatalogItemRecord(id);
+      commitCatalogMutation(
+        userId,
+        (current) => current.filter((item) => item.id !== id),
+        setItems,
+      );
+    },
+    [userId],
+  );
 
   return { items, status, error, refresh, createItem, updateItem, deleteItem };
 }

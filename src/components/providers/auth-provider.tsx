@@ -149,8 +149,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const metadata = (session?.user?.user_metadata ?? undefined) as
     | Record<string, unknown>
     | undefined;
-  const displayName = resolveDisplayName(metadata, session?.user?.email);
-  const companyProfile = resolveCompanyProfile(metadata);
+  const userEmail = session?.user?.email;
+  const displayName = useMemo(
+    () => resolveDisplayName(metadata, userEmail),
+    [metadata, userEmail],
+  );
+  const companyProfile = useMemo(
+    () => resolveCompanyProfile(metadata),
+    [metadata],
+  );
 
   /**
    * Profil dan identitas perusahaan tidak memakai tabel terpisah: keduanya

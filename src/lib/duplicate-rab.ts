@@ -1,4 +1,3 @@
-import { calculateRabTotal } from "./rab-calc";
 import { sortWorkItems } from "./rab-hierarchy";
 import type { RabDocument, RabUnit, RabWorkItem } from "@/types";
 
@@ -51,11 +50,6 @@ export function buildDuplicateItems(items: RabWorkItem[]): DuplicateItem[] {
     ...(item.itemGroupName ? { itemGroupName: item.itemGroupName } : {}),
     ...(typeof item.sortOrder === "number" ? { sortOrder: item.sortOrder } : {}),
   }));
-}
-
-/** Total salinan dihitung dari item yang benar-benar akan disalin. */
-export function duplicateTotal(items: RabWorkItem[]): number {
-  return calculateRabTotal(items);
 }
 
 /* -------------------------------------------------------------------------- */

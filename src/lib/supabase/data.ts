@@ -11,6 +11,7 @@ import type {
 
 import { getSupabaseClient } from "./client";
 import { mapSupabaseError, type SupabaseErrorLike } from "./errors";
+import { asNonNegativeNumber, asText, asUnit } from "./shared";
 
 /* -------------------------------------------------------------------------- */
 /*  Raw row types                                                             */
@@ -34,6 +35,17 @@ export interface RabDocumentRow {
   created_at: string;
 }
 
+export interface RabDocumentSummaryRow extends RabDocumentRow {
+  item_count: number | string;
+  total: number | string;
+}
+
+interface RabItemTotalRow {
+  rab_id: string;
+  volume: number | string;
+  unit_price: number | string;
+}
+
 export interface RabItemRow {
   id: string;
   rab_id: string;
@@ -52,21 +64,6 @@ export interface RabItemRow {
 /* -------------------------------------------------------------------------- */
 /*  Domain mapping                                                            */
 /* -------------------------------------------------------------------------- */
-
-function asText(value: string | null | undefined) {
-  return value ?? "";
-}
-
-function asNonNegativeNumber(value: number | string | null | undefined) {
-  const parsed = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-}
-
-function asUnit(value: string): RabUnit {
-  // Satuan disimpan sebagai teks bebas: satuan kustom dari Excel ("m'", "Point")
-  // harus utuh saat dibaca kembali, bukan dipaksa menjadi "unit".
-  return asText(value).trim() || "unit";
-}
 
 /** ISO date accepted by a Postgres `date` column, or `null`. */
 export function normalizeDate(value: string | null | undefined) {
@@ -114,6 +111,14 @@ export function mapDocumentRow(row: RabDocumentRow): RabDocument {
   };
 }
 
+export function mapDocumentSummaryRow(row: RabDocumentSummaryRow): RabDocument {
+  return {
+    ...mapDocumentRow(row),
+    itemCount: Math.trunc(asNonNegativeNumber(row.item_count)),
+    total: asNonNegativeNumber(row.total),
+  };
+}
+
 export function mapWorkItemRow(row: RabItemRow): RabWorkItem {
   const item: RabWorkItem = {
     id: row.id,
@@ -146,6 +151,13 @@ export function mapWorkItemRow(row: RabItemRow): RabWorkItem {
 export interface WorkspaceData {
   projects: Project[];
   documents: RabDocument[];
+  /**
+   * Item pekerjaan per dokumen yang sudah dimuat ke memori.
+   *
+   * Kunci yang tidak ada (`undefined`) menandakan item dokumen belum dimuat
+   * (lazy load), berbeda dari `[]` yang menandakan dokumen sudah dimuat dan
+   * memang memiliki 0 item.
+   */
   items: Record<string, RabWorkItem[]>;
 }
 
@@ -159,6 +171,9 @@ export const EMPTY_WORKSPACE: WorkspaceData = {
  * Recompute every value derived from other records: item totals, document
  * counts, project names, and per-project document totals. Documents whose
  * project is missing are dropped so the relationship graph stays consistent.
+ *
+ * Untuk dokumen yang itemnya belum dimuat (`workspace.items[id] === undefined`),
+ * `total` dan `itemCount` dari ringkasan server dipertahankan apa adanya.
  */
 export function recomputeWorkspace(workspace: WorkspaceData): WorkspaceData {
   const projectById = new Map(
@@ -168,12 +183,17 @@ export function recomputeWorkspace(workspace: WorkspaceData): WorkspaceData {
   const documents = workspace.documents
     .filter((document) => projectById.has(document.projectId))
     .map((document) => {
-      const items = workspace.items[document.id] ?? [];
+      const loadedItems = workspace.items[document.id];
+      const hasLoadedItems = Array.isArray(loadedItems);
       return {
         ...document,
         projectName: projectById.get(document.projectId)?.name ?? "",
-        total: calculateRabTotal(items),
-        itemCount: items.length,
+        total: hasLoadedItems
+          ? calculateRabTotal(loadedItems)
+          : sanitizeNumber(document.total),
+        itemCount: hasLoadedItems
+          ? loadedItems.length
+          : Math.max(0, Math.trunc(sanitizeNumber(document.itemCount))),
       };
     })
     .sort(
@@ -183,8 +203,9 @@ export function recomputeWorkspace(workspace: WorkspaceData): WorkspaceData {
 
   const documentIds = new Set(documents.map((document) => document.id));
   const items = Object.fromEntries(
-    Object.entries(workspace.items).filter(([documentId]) =>
-      documentIds.has(documentId),
+    Object.entries(workspace.items).filter(
+      ([documentId, entry]) =>
+        documentIds.has(documentId) && Array.isArray(entry),
     ),
   );
 
@@ -229,28 +250,55 @@ function writeError(action: string, error: SupabaseErrorLike | null) {
 /*  Reads                                                                     */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Fetch the whole workspace with paginated reads.
- *
- * `rab_items` dapat melewati batas baris per respons PostgREST (mis. beberapa
- * dokumen × 490 item), sehingga setiap tabel dibaca halaman demi halaman.
- * Urutan selalu diakhiri `id` sebagai pembeda unik agar batas halaman tidak
- * membuat baris terlewat atau terduplikasi. Bila satu halaman gagal, seluruh
- * pemuatan dianggap gagal (tidak ada data parsial yang dilaporkan siap).
- */
-export async function fetchWorkspace(): Promise<WorkspaceData> {
-  const supabase = getSupabaseClient();
+const MISSING_SUMMARY_VIEW_CODES = new Set(["PGRST205", "42P01", "42703"]);
 
-  const projectPage = async (from: number, to: number): Promise<PageResponse<ProjectRow>> => {
+function isMissingSummaryViewError(error: SupabaseErrorLike | null): boolean {
+  const code = error?.code?.trim().toUpperCase();
+  if (code && MISSING_SUMMARY_VIEW_CODES.has(code)) return true;
+
+  const raw = `${error?.message ?? ""} ${error?.details ?? ""}`;
+  return (
+    /rab_document_summaries/i.test(raw) &&
+    /does not exist|could not find|schema cache/i.test(raw)
+  );
+}
+
+async function fetchDocumentSummaries(): Promise<RabDocument[]> {
+  const supabase = getSupabaseClient();
+  let missingSummaryView = false;
+
+  const summaryPage = async (
+    from: number,
+    to: number,
+  ): Promise<PageResponse<RabDocumentSummaryRow>> => {
     const { data, error } = await supabase
-      .from("projects")
-      .select("*")
+      .from("rab_document_summaries")
+      .select("id, project_id, title, date, created_at, item_count, total")
       .order("created_at", { ascending: false })
       .order("id", { ascending: true })
       .range(from, to);
-    return { data: (data as ProjectRow[] | null) ?? null, error };
+
+    if (error && isMissingSummaryViewError(error)) {
+      missingSummaryView = true;
+    }
+
+    return { data: (data as RabDocumentSummaryRow[] | null) ?? null, error };
   };
 
+  try {
+    const summaryRows = await fetchAllPages<RabDocumentSummaryRow>(
+      "ringkasan dokumen RAB",
+      summaryPage,
+    );
+    return summaryRows.map(mapDocumentSummaryRow);
+  } catch (caught) {
+    if (!missingSummaryView) throw caught;
+  }
+
+  // Fallback aman bila migrasi 0007 (`public.rab_document_summaries`) belum
+  // diterapkan di Supabase: ambil `rab_documents` + kolom ringkas `rab_items`
+  // agar total & jumlah item tetap akurat sambil tetap memuat item penuh secara
+  // malas (lazy) per dokumen.
   const documentPage = async (
     from: number,
     to: number,
@@ -264,10 +312,87 @@ export async function fetchWorkspace(): Promise<WorkspaceData> {
     return { data: (data as RabDocumentRow[] | null) ?? null, error };
   };
 
-  const itemPage = async (from: number, to: number): Promise<PageResponse<RabItemRow>> => {
+  const itemTotalPage = async (
+    from: number,
+    to: number,
+  ): Promise<PageResponse<RabItemTotalRow>> => {
+    const { data, error } = await supabase
+      .from("rab_items")
+      .select("rab_id, volume, unit_price")
+      .order("id", { ascending: true })
+      .range(from, to);
+    return { data: (data as RabItemTotalRow[] | null) ?? null, error };
+  };
+
+  const [documentRows, itemTotalRows] = await Promise.all([
+    fetchAllPages<RabDocumentRow>("dokumen RAB", documentPage),
+    fetchAllPages<RabItemTotalRow>("ringkasan item pekerjaan", itemTotalPage),
+  ]);
+
+  const counts = new Map<string, number>();
+  const totals = new Map<string, number>();
+  for (const row of itemTotalRows) {
+    counts.set(row.rab_id, (counts.get(row.rab_id) ?? 0) + 1);
+    const amount =
+      asNonNegativeNumber(row.volume) * asNonNegativeNumber(row.unit_price);
+    totals.set(row.rab_id, (totals.get(row.rab_id) ?? 0) + amount);
+  }
+
+  return documentRows.map((row) => ({
+    ...mapDocumentRow(row),
+    itemCount: counts.get(row.id) ?? 0,
+    total: totals.get(row.id) ?? 0,
+  }));
+}
+
+/**
+ * Fetch the workspace summary (projects + document summaries) with paginated
+ * reads, without downloading `rab_items`.
+ *
+ * Baris `rab_items` dimuat malas per dokumen melalui `fetchDocumentItems(rabId)`
+ * ketika editor, perbandingan, duplikasi, atau ekspor membutuhkannya.
+ */
+export async function fetchWorkspace(): Promise<WorkspaceData> {
+  const supabase = getSupabaseClient();
+
+  const projectPage = async (
+    from: number,
+    to: number,
+  ): Promise<PageResponse<ProjectRow>> => {
+    const { data, error } = await supabase
+      .from("projects")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, to);
+    return { data: (data as ProjectRow[] | null) ?? null, error };
+  };
+
+  const [projectRows, documents] = await Promise.all([
+    fetchAllPages<ProjectRow>("daftar proyek", projectPage),
+    fetchDocumentSummaries(),
+  ]);
+
+  const projects = projectRows.map(mapProjectRow);
+
+  return recomputeWorkspace({ projects, documents, items: {} });
+}
+
+/**
+ * Muat seluruh item pekerjaan untuk satu dokumen RAB secara bertahap
+ * (paginated) memakai indeks `rab_items(rab_id, sort_order)`.
+ */
+export async function fetchDocumentItems(rabId: string): Promise<RabWorkItem[]> {
+  const supabase = getSupabaseClient();
+
+  const itemPage = async (
+    from: number,
+    to: number,
+  ): Promise<PageResponse<RabItemRow>> => {
     const { data, error } = await supabase
       .from("rab_items")
       .select("*")
+      .eq("rab_id", rabId)
       .order("sort_order", { ascending: true, nullsFirst: false })
       .order("created_at", { ascending: true })
       .order("id", { ascending: true })
@@ -275,24 +400,8 @@ export async function fetchWorkspace(): Promise<WorkspaceData> {
     return { data: (data as RabItemRow[] | null) ?? null, error };
   };
 
-  const [projectRows, documentRows, itemRows] = await Promise.all([
-    fetchAllPages<ProjectRow>("daftar proyek", projectPage),
-    fetchAllPages<RabDocumentRow>("dokumen RAB", documentPage),
-    fetchAllPages<RabItemRow>("item pekerjaan", itemPage),
-  ]);
-
-  const projects = projectRows.map(mapProjectRow);
-  const documents = documentRows.map(mapDocumentRow);
-
-  // Setelah semua halaman termuat, dokumen tanpa baris tetap punya daftar kosong.
-  const items: Record<string, RabWorkItem[]> = Object.fromEntries(
-    documents.map(({ id }) => [id, []]),
-  );
-  for (const row of itemRows) {
-    (items[row.rab_id] ??= []).push(mapWorkItemRow(row));
-  }
-
-  return recomputeWorkspace({ projects, documents, items });
+  const rows = await fetchAllPages<RabItemRow>("item pekerjaan", itemPage);
+  return rows.map(mapWorkItemRow);
 }
 
 /* -------------------------------------------------------------------------- */

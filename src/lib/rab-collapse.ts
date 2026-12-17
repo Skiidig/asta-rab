@@ -85,18 +85,6 @@ export function applyCollapsedGroups(
   return visible;
 }
 
-/** Semua kunci GROUP (untuk "Lipat semua"). */
-export function allGroupKeys(meta: Map<string, GroupMeta>): string[] {
-  return [...meta.keys()];
-}
-
-/** Jumlah item per GROUP pada dokumen penuh (untuk validasi/ringkasan). */
-export function totalGroupedItems(meta: Map<string, GroupMeta>): number {
-  let total = 0;
-  for (const group of meta.values()) total += group.itemCount;
-  return total;
-}
-
 /* -------------------------------------------------------------------------- */
 /*  Identitas lipatan yang stabil antar-perubahan struktur                    */
 /* -------------------------------------------------------------------------- */

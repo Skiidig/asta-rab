@@ -1,10 +1,11 @@
 import { normalizeCatalogCategory, type CatalogItemInput } from "@/lib/catalog";
-import { RAB_UNITS, sanitizeNumber } from "@/lib/rab-calc";
-import type { CatalogItem, RabUnit } from "@/types";
+import { sanitizeNumber } from "@/lib/rab-calc";
+import type { CatalogItem } from "@/types";
 
 import { getSupabaseClient } from "./client";
 import { mapSupabaseError, type SupabaseErrorLike } from "./errors";
 import { fetchAllPages, type PageResponse } from "./paginate";
+import { asNonNegativeNumber, asText, asUnit } from "./shared";
 
 /**
  * Akses data katalog harga (`public.price_catalog`).
@@ -23,19 +24,6 @@ export interface CatalogRow {
   description: string | null;
   created_at: string;
   updated_at: string;
-}
-
-function asText(value: string | null | undefined) {
-  return value ?? "";
-}
-
-function asNonNegativeNumber(value: number | string | null | undefined) {
-  const parsed = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-}
-
-function asUnit(value: string): RabUnit {
-  return RAB_UNITS.includes(value as RabUnit) ? (value as RabUnit) : "unit";
 }
 
 export function mapCatalogRow(row: CatalogRow): CatalogItem {

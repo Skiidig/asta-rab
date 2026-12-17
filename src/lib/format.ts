@@ -13,19 +13,12 @@ const idrCurrency = new Intl.NumberFormat("id-ID", {
   maximumFractionDigits: 0,
 });
 
-const idrCompact = new Intl.NumberFormat("id-ID", {
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
-
 const shortDate = new Intl.DateTimeFormat("id-ID", {
   day: "numeric",
   month: "short",
   year: "numeric",
   timeZone: "Asia/Jakarta",
 });
-
-const relativeTime = new Intl.RelativeTimeFormat("id-ID", { numeric: "auto" });
 
 /** `Rp 1.250.000.000` */
 export function formatIDR(value: number) {
@@ -60,11 +53,6 @@ export function formatIDRMoney(value: number) {
   return formatted.endsWith(",00") ? formatted.slice(0, -3) : formatted;
 }
 
-/** `Rp 1,3 M` — compact form for chart labels and tight spaces. */
-export function formatIDRCompact(value: number) {
-  return `Rp ${idrCompact.format(value)}`;
-}
-
 const percentFormatter = new Intl.NumberFormat("id-ID", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -93,29 +81,6 @@ export function todayLocalISO(date = new Date()) {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
-}
-
-/**
- * Human-friendly "last updated" label, e.g. `2 jam lalu` / `kemarin`.
- * Falls back to an absolute date for anything older than a month.
- *
- * Pass a fixed `now` when calling from a render that must stay deterministic.
- */
-export function formatRelativeTime(value: string | Date, now = new Date()) {
-  const date = typeof value === "string" ? new Date(value) : value;
-  const diffMs = date.getTime() - now.getTime();
-  const diffMinutes = Math.round(diffMs / 60_000);
-
-  if (Math.abs(diffMinutes) < 1) return "baru saja";
-  if (Math.abs(diffMinutes) < 60) return relativeTime.format(diffMinutes, "minute");
-
-  const diffHours = Math.round(diffMinutes / 60);
-  if (Math.abs(diffHours) < 24) return relativeTime.format(diffHours, "hour");
-
-  const diffDays = Math.round(diffHours / 24);
-  if (Math.abs(diffDays) <= 30) return relativeTime.format(diffDays, "day");
-
-  return formatDate(date);
 }
 
 /** `Astaworks Nusantara` → `AN` */

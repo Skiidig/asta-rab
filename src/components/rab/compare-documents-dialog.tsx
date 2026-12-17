@@ -1,11 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeftRight,
   FileSpreadsheet,
   Loader2,
   Minus,
+  RotateCcw,
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
@@ -87,7 +89,14 @@ export function CompareDocumentsDialog({
   document: RabDocumentDetail;
   onOpenChange: (open: boolean) => void;
 }) {
-  const { documents, getDocumentDetail, getComparisonSnapshot } = useData();
+  const {
+    documents,
+    getDocumentDetail,
+    getComparisonSnapshot,
+    ensureDocumentsLoaded,
+    getDocumentItemsStatus,
+    getDocumentItemsError,
+  } = useData();
 
   const [baselineId, setBaselineId] = useState(document.id);
   const [comparisonId, setComparisonId] = useState(() => {
@@ -101,6 +110,56 @@ export function CompareDocumentsDialog({
   const baselineDoc = documents.find((entry) => entry.id === baselineId) ?? null;
   const comparisonDoc =
     documents.find((entry) => entry.id === comparisonId) ?? null;
+
+  const idsToLoad = useMemo(() => {
+    const ids: string[] = [];
+    if (baselineDoc) ids.push(baselineDoc.id);
+    if (comparisonDoc && comparisonDoc.id !== baselineDoc?.id) {
+      ids.push(comparisonDoc.id);
+    }
+    return ids;
+  }, [baselineDoc, comparisonDoc]);
+
+  useEffect(() => {
+    if (idsToLoad.length === 0) return;
+    void ensureDocumentsLoaded(idsToLoad).catch(() => {
+      // Status gagal dibaca dari `getDocumentItemsError`.
+    });
+  }, [ensureDocumentsLoaded, idsToLoad]);
+
+  const baselineItemsStatus = baselineDoc
+    ? getDocumentItemsStatus(baselineDoc.id)
+    : "idle";
+  const comparisonItemsStatus = comparisonDoc
+    ? getDocumentItemsStatus(comparisonDoc.id)
+    : "idle";
+  const baselineItemsError = baselineDoc
+    ? getDocumentItemsError(baselineDoc.id)
+    : null;
+  const comparisonItemsError = comparisonDoc
+    ? getDocumentItemsError(comparisonDoc.id)
+    : null;
+
+  const hasSelectedPair = Boolean(baselineDoc && comparisonDoc);
+  const itemsLoadError =
+    hasSelectedPair &&
+    (baselineItemsStatus === "error" || comparisonItemsStatus === "error")
+      ? (baselineItemsError ??
+        comparisonItemsError ??
+        "Gagal memuat item pekerjaan untuk perbandingan.")
+      : null;
+  const itemsReady =
+    hasSelectedPair &&
+    baselineItemsStatus === "ready" &&
+    comparisonItemsStatus === "ready";
+  const loadingItems = hasSelectedPair && !itemsReady && !itemsLoadError;
+
+  function handleRetryLoad() {
+    if (idsToLoad.length === 0) return;
+    void ensureDocumentsLoaded(idsToLoad).catch(() => {
+      // Status gagal dibaca dari `getDocumentItemsError`.
+    });
+  }
 
   const options = useMemo(
     () =>
@@ -117,6 +176,7 @@ export function CompareDocumentsDialog({
   );
 
   const result = useMemo(() => {
+    if (!itemsReady) return null;
     const baseline = getDocumentDetail(baselineId);
     const comparison = comparisonId ? getDocumentDetail(comparisonId) : undefined;
     if (!baseline || !comparison) return null;
@@ -125,7 +185,7 @@ export function CompareDocumentsDialog({
       summarizeGroups(baseline.items),
       summarizeGroups(comparison.items),
     );
-  }, [getDocumentDetail, baselineId, comparisonId]);
+  }, [itemsReady, getDocumentDetail, baselineId, comparisonId]);
 
   function swapDocuments() {
     if (!comparisonDoc) return;
@@ -260,10 +320,39 @@ export function CompareDocumentsDialog({
             <DocumentCard label="Pembanding" document={comparisonDoc} />
           </div>
 
-          {!comparisonDoc || !result ? (
+          {!comparisonDoc ? (
             <p className="rounded-lg border border-border bg-background/60 px-3 py-2 text-[13px] text-muted-foreground">
               Pilih dokumen pembanding untuk melihat perbandingan.
             </p>
+          ) : itemsLoadError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger-border bg-danger-soft px-3 py-2.5 text-[13px] text-danger"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                <div>
+                  <p className="font-medium">Gagal memuat item dokumen</p>
+                  <p className="mt-0.5 text-xs text-danger/90">{itemsLoadError}</p>
+                </div>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleRetryLoad}
+              >
+                <RotateCcw className="size-3.5" />
+                Coba lagi
+              </Button>
+            </div>
+          ) : loadingItems || !result ? (
+            <div
+              aria-live="polite"
+              className="flex items-center gap-2 rounded-lg border border-border bg-background/60 px-3 py-3 text-[13px] text-muted-foreground"
+            >
+              <Loader2 className="size-4 shrink-0 animate-spin" />
+              <span>Memuat item pekerjaan untuk perbandingan…</span>
+            </div>
           ) : (
             <>
               <div className="grid gap-2 sm:grid-cols-3">
@@ -407,7 +496,7 @@ export function CompareDocumentsDialog({
           <Button
             variant="secondary"
             onClick={() => void handleExport()}
-            disabled={!result || !baselineDoc || !comparisonDoc || exporting}
+            disabled={!itemsReady || !result || !baselineDoc || !comparisonDoc || exporting}
             aria-busy={exporting}
           >
             {exporting ? (

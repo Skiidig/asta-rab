@@ -9,6 +9,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   BookOpen,
   Calculator,
@@ -38,6 +39,7 @@ import {
   type HeadingRow,
   type HierarchyContext,
   type ItemRow,
+  type SubtotalRow,
 } from "@/lib/rab-hierarchy";
 import { filterDisplayRows } from "@/lib/rab-search";
 import {
@@ -52,23 +54,89 @@ import type { RabUnit, RabWorkItem } from "@/types";
 
 const unitOptions = RAB_UNITS.map((unit) => ({ value: unit, label: unit }));
 
+/** Jumlah baris minimum sebelum virtualisasi aktif; di bawah ini render langsung. */
+const VIRTUALIZE_THRESHOLD = 60;
+
+/** Estimasi tinggi baris (px) per jenis untuk `@tanstack/react-virtual`. */
+const ROW_ESTIMATE_PX: Record<DisplayRow["kind"], number> = {
+  heading: 40,
+  subtotal: 38,
+  item: 49,
+};
+
+function findItemRowElement(
+  container: HTMLElement,
+  itemId: string,
+): HTMLTableRowElement | null {
+  return (
+    Array.from(
+      container.querySelectorAll<HTMLTableRowElement>("tr[data-item-id]"),
+    ).find((entry) => entry.dataset.itemId === itemId) ?? null
+  );
+}
+
 /**
- * Unit picker.
+ * Unit picker dengan pola lazy-mount.
  *
- * The popup is mounted only while open. Leaving it mounted lets its exit
- * animation linger in browsers that don't run animation frames (background
- * tabs), which leaves a stale list floating over the table.
+ * Secara bawaan hanya merender `<button>` ringan yang identik dengan
+ * `SelectTrigger` agar ratusan/ribuan baris tidak me-mount pohon Base UI
+ * `<Select>` sekaligus. `<Select defaultOpen>` baru di-mount saat pengguna
+ * mengklik atau menekan `Space`/`Enter`, lalu di-unmount kembali ketika popup
+ * ditutup (mencegah animasi keluar tertahan pada tab latar belakang).
  */
 function UnitSelect({
+  rowId,
   value,
   index,
   onChange,
 }: {
+  rowId: string;
   value: RabUnit;
   index: number;
   onChange: (unit: RabUnit) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (!active && restoreFocusRef.current) {
+      restoreFocusRef.current = false;
+      buttonRef.current?.focus();
+    }
+  }, [active]);
+
+  if (!active) {
+    return (
+      <button
+        ref={buttonRef}
+        type="button"
+        data-col="unit"
+        data-row-id={rowId}
+        data-unit-trigger="true"
+        data-unit-open="false"
+        aria-label={`Satuan baris ${index}`}
+        aria-haspopup="listbox"
+        aria-expanded="false"
+        onClick={() => setActive(true)}
+        onKeyDown={(event) => {
+          if (event.key === " " || event.key === "Enter") {
+            event.preventDefault();
+            setActive(true);
+          }
+        }}
+        className={cn(
+          "flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-transparent bg-transparent px-2 text-[13px] text-foreground shadow-none transition-[color,box-shadow,border-color] outline-none",
+          "hover:border-border",
+          "focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20",
+          "disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:shrink-0",
+        )}
+      >
+        <span className="truncate">{value}</span>
+        <ChevronDown className="size-4 text-muted-foreground" aria-hidden />
+      </button>
+    );
+  }
 
   // Satuan kustom hasil import (mis. "Point", "m'") harus tetap tampil dan
   // terpilih; jangan sampai hilang hanya karena tidak ada di daftar umum.
@@ -80,27 +148,38 @@ function UnitSelect({
     <Select
       items={options}
       value={value}
-      open={open}
-      onOpenChange={setOpen}
+      defaultOpen
+      onOpenChange={(nextOpen, eventDetails) => {
+        if (!nextOpen) {
+          if (
+            eventDetails.reason === "escape-key" ||
+            eventDetails.reason === "item-press" ||
+            eventDetails.reason === "trigger-press"
+          ) {
+            restoreFocusRef.current = true;
+          }
+          setActive(false);
+        }
+      }}
       onValueChange={(next) => onChange((next as RabUnit) ?? "unit")}
     >
       <SelectTrigger
         aria-label={`Satuan baris ${index}`}
+        data-col="unit"
+        data-row-id={rowId}
         data-unit-trigger="true"
-        data-unit-open={open ? "true" : "false"}
+        data-unit-open="true"
         className="h-9 border-transparent bg-transparent px-2 text-[13px] shadow-none hover:border-border"
       >
         <SelectValue />
       </SelectTrigger>
-      {open ? (
-        <SelectContent>
-          {options.map((unit) => (
-            <SelectItem key={unit.value} value={unit.value}>
-              {unit.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      ) : null}
+      <SelectContent>
+        {options.map((unit) => (
+          <SelectItem key={unit.value} value={unit.value}>
+            {unit.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
     </Select>
   );
 }
@@ -148,6 +227,8 @@ const ItemRowView = memo(function ItemRowView({
         <input
           type="text"
           data-description-input="true"
+          data-col="description"
+          data-row-id={item.id}
           value={item.description}
           onChange={(event) =>
             onChangeItem(item.id, { description: event.target.value })
@@ -167,7 +248,7 @@ const ItemRowView = memo(function ItemRowView({
         />
       </td>
 
-      <td className="px-3 py-1.5">
+      <td className="px-3 py-1.5" data-col="volume" data-row-id={item.id}>
         <NumberInput
           value={item.volume}
           onChange={(value) => onChangeItem(item.id, { volume: value ?? 0 })}
@@ -181,13 +262,14 @@ const ItemRowView = memo(function ItemRowView({
 
       <td className="px-3 py-1.5">
         <UnitSelect
+          rowId={item.id}
           value={item.unit}
           index={number}
           onChange={(unit) => onChangeItem(item.id, { unit })}
         />
       </td>
 
-      <td className="px-3 py-1.5">
+      <td className="px-3 py-1.5" data-col="price" data-row-id={item.id}>
         <NumberInput
           value={item.unitPrice}
           onChange={(value) => onChangeItem(item.id, { unitPrice: value ?? 0 })}
@@ -235,88 +317,106 @@ const HEADING_INDENT: Record<0 | 1 | 2, string> = {
   2: "pl-11",
 };
 
-function HeadingRowView({
-  row,
-  meta,
-  collapsed,
-  canToggle,
-  onToggle,
-  onAdd,
-  adding,
-  addDisabled,
-}: {
-  row: HeadingRow;
-  /** Ringkasan hanya untuk heading GROUP (depth 0). */
-  meta?: GroupMeta;
-  collapsed?: boolean;
-  /** Lipat dinonaktifkan selama pencarian. */
-  canToggle: boolean;
-  onToggle?: (key: string) => void;
-  onAdd: (context: HierarchyContext, headingKey: string) => void | Promise<void>;
-  /** Tombol "+" heading ini sedang menambah item. */
-  adding?: boolean;
-  /** Tahan klik tambah ganda selama proses tambah lain berjalan. */
-  addDisabled?: boolean;
-}) {
-  const isGroup = row.depth === 0;
+const HeadingRowView = memo(
+  function HeadingRowView({
+    row,
+    meta,
+    collapsed,
+    canToggle,
+    onToggle,
+    onAdd,
+    adding,
+    addDisabled,
+  }: {
+    row: HeadingRow;
+    /** Ringkasan hanya untuk heading GROUP (depth 0). */
+    meta?: GroupMeta;
+    collapsed?: boolean;
+    /** Lipat dinonaktifkan selama pencarian. */
+    canToggle: boolean;
+    onToggle?: (key: string) => void;
+    onAdd: (context: HierarchyContext, headingKey: string) => void | Promise<void>;
+    /** Tombol "+" heading ini sedang menambah item. */
+    adding?: boolean;
+    /** Tahan klik tambah ganda selama proses tambah lain berjalan. */
+    addDisabled?: boolean;
+  }) {
+    const isGroup = row.depth === 0;
 
-  return (
-    <tr className={cn("border-b border-border/70", HEADING_STYLES[row.depth])}>
-      <td colSpan={6} className={cn("px-3 py-2 text-[13px]", HEADING_INDENT[row.depth])}>
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <span className="min-w-0 break-words">{row.label}</span>
-          {isGroup && meta ? (
-            <span className="text-[11px] font-normal whitespace-nowrap text-muted-foreground tabular-nums">
-              {meta.itemCount} item · {formatIDRMoney(meta.total)}
-            </span>
-          ) : null}
-        </div>
-      </td>
-      <td className="px-1.5 py-1 text-right whitespace-nowrap">
-        <div className="flex items-center justify-end gap-0.5">
-          {isGroup && onToggle ? (
+    return (
+      <tr className={cn("border-b border-border/70", HEADING_STYLES[row.depth])}>
+        <td colSpan={6} className={cn("px-3 py-2 text-[13px]", HEADING_INDENT[row.depth])}>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="min-w-0 break-words">{row.label}</span>
+            {isGroup && meta ? (
+              <span className="text-[11px] font-normal whitespace-nowrap text-muted-foreground tabular-nums">
+                {meta.itemCount} item · {formatIDRMoney(meta.total)}
+              </span>
+            ) : null}
+          </div>
+        </td>
+        <td className="px-1.5 py-1 text-right whitespace-nowrap">
+          <div className="flex items-center justify-end gap-0.5">
+            {isGroup && onToggle ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => onToggle(row.key)}
+                disabled={!canToggle}
+                aria-expanded={!collapsed}
+                aria-label={`${collapsed ? "Buka" : "Lipat"} kelompok ${row.label}`}
+                title={
+                  canToggle
+                    ? `${collapsed ? "Buka" : "Lipat"} kelompok ${row.label}`
+                    : "Tidak tersedia selama pencarian"
+                }
+                className="text-muted-foreground hover:bg-primary-soft hover:text-primary"
+              >
+                {collapsed ? (
+                  <ChevronRight className="size-4" />
+                ) : (
+                  <ChevronDown className="size-4" />
+                )}
+              </Button>
+            ) : null}
             <Button
               variant="ghost"
               size="icon-sm"
-              onClick={() => onToggle(row.key)}
-              disabled={!canToggle}
-              aria-expanded={!collapsed}
-              aria-label={`${collapsed ? "Buka" : "Lipat"} kelompok ${row.label}`}
-              title={
-                canToggle
-                  ? `${collapsed ? "Buka" : "Lipat"} kelompok ${row.label}`
-                  : "Tidak tersedia selama pencarian"
-              }
+              onClick={() => void onAdd(row.context, row.key)}
+              disabled={addDisabled}
+              aria-busy={adding || undefined}
+              aria-label={`Tambah item di ${row.label}`}
+              title={`Tambah item di ${row.label}`}
               className="text-muted-foreground hover:bg-primary-soft hover:text-primary"
             >
-              {collapsed ? (
-                <ChevronRight className="size-4" />
+              {adding ? (
+                <Loader2 className="size-4 animate-spin" aria-hidden />
               ) : (
-                <ChevronDown className="size-4" />
+                <Plus className="size-4" />
               )}
             </Button>
-          ) : null}
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => void onAdd(row.context, row.key)}
-            disabled={addDisabled}
-            aria-busy={adding || undefined}
-            aria-label={`Tambah item di ${row.label}`}
-            title={`Tambah item di ${row.label}`}
-            className="text-muted-foreground hover:bg-primary-soft hover:text-primary"
-          >
-            {adding ? (
-              <Loader2 className="size-4 animate-spin" aria-hidden />
-            ) : (
-              <Plus className="size-4" />
-            )}
-          </Button>
-        </div>
-      </td>
-    </tr>
-  );
-}
+          </div>
+        </td>
+      </tr>
+    );
+  },
+  (prev, next) =>
+    prev.row.key === next.row.key &&
+    prev.row.depth === next.row.depth &&
+    prev.row.label === next.row.label &&
+    prev.row.context.groupName === next.row.context.groupName &&
+    prev.row.context.subgroupName === next.row.context.subgroupName &&
+    prev.row.context.itemGroupName === next.row.context.itemGroupName &&
+    prev.row.context.anchorItemId === next.row.context.anchorItemId &&
+    prev.meta?.itemCount === next.meta?.itemCount &&
+    prev.meta?.total === next.meta?.total &&
+    prev.collapsed === next.collapsed &&
+    prev.canToggle === next.canToggle &&
+    prev.onToggle === next.onToggle &&
+    prev.onAdd === next.onAdd &&
+    prev.adding === next.adding &&
+    prev.addDisabled === next.addDisabled,
+);
 
 const SUBTOTAL_STYLES: Record<0 | 1 | 2, string> = {
   0: "bg-primary-soft/50 font-semibold text-foreground",
@@ -329,6 +429,35 @@ const SUBTOTAL_INDENT: Record<0 | 1 | 2, string> = {
   1: "pr-3",
   2: "pr-3",
 };
+
+const SubtotalRowView = memo(
+  function SubtotalRowView({ row }: { row: SubtotalRow }) {
+    return (
+      <tr
+        className={cn("border-b border-border/70", SUBTOTAL_STYLES[row.depth])}
+      >
+        <td
+          colSpan={5}
+          className={cn(
+            "px-3 py-1.5 text-right text-[13px]",
+            SUBTOTAL_INDENT[row.depth],
+          )}
+        >
+          {row.label}
+        </td>
+        <td className="px-3 py-1.5 text-right text-[13px] font-medium whitespace-nowrap tabular-nums">
+          {formatIDRMoney(row.amount)}
+        </td>
+        <td />
+      </tr>
+    );
+  },
+  (prev, next) =>
+    prev.row.key === next.row.key &&
+    prev.row.depth === next.row.depth &&
+    prev.row.label === next.row.label &&
+    prev.row.amount === next.row.amount,
+);
 
 /**
  * Wilayah tabel digulir terbatas sehingga kepala kolom dan grand total tetap
@@ -349,6 +478,7 @@ const STICKY_FOOT_CELL =
  */
 export function WorkItemsTable({
   items,
+  displayRows: providedDisplayRows,
   total,
   onChangeItem,
   onRemoveItem,
@@ -359,6 +489,8 @@ export function WorkItemsTable({
   onAutoFocusHandled,
 }: {
   items: RabWorkItem[];
+  /** Baris tampilan terkomputasi bersama agar tidak membangun hierarki ganda. */
+  displayRows?: DisplayRow[];
   total: number;
   onChangeItem: (id: string, patch: Partial<RabWorkItem>) => void;
   onRemoveItem: (id: string) => void;
@@ -379,10 +511,21 @@ export function WorkItemsTable({
     signature: "",
     collapsed: new Set<string>(),
   });
+  /** Scroll container tabel (`max-h-[70dvh] overflow-auto`). */
   const tableRef = useRef<HTMLDivElement | null>(null);
   const addingRef = useRef(false);
   const previousItemIdsRef = useRef<Set<string> | null>(null);
+  const focusRafRef = useRef<number | null>(null);
   const itemIds = useMemo(() => items.map((item) => item.id), [items]);
+
+  const cancelPendingFocus = useCallback(() => {
+    if (focusRafRef.current !== null) {
+      cancelAnimationFrame(focusRafRef.current);
+      focusRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelPendingFocus, [cancelPendingFocus]);
 
   /**
    * Selesaikan edit yang sedang berjalan sebelum melipat, agar draft input
@@ -400,7 +543,10 @@ export function WorkItemsTable({
     }
   }, []);
 
-  const displayRows = useMemo(() => buildDisplayRows(items), [items]);
+  const displayRows = useMemo(
+    () => providedDisplayRows ?? buildDisplayRows(items),
+    [providedDisplayRows, items],
+  );
   const filtered = useMemo(
     () => filterDisplayRows(displayRows, query, { forceItemId: focusedItemId }),
     [displayRows, query, focusedItemId],
@@ -427,6 +573,101 @@ export function WorkItemsTable({
   const collapsedKeys = collapseView.collapsedKeys;
   const rows = collapseView.rows;
 
+  const virtualized = rows.length > VIRTUALIZE_THRESHOLD;
+  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual manages its own mutable virtualizer instance
+  const virtualizer = useVirtualizer({
+    count: virtualized ? rows.length : 0,
+    getScrollElement: () => tableRef.current,
+    estimateSize: (index) => {
+      const row = rows[index];
+      return row ? ROW_ESTIMATE_PX[row.kind] : 49;
+    },
+    getItemKey: (index) => rows[index]?.key ?? index,
+    overscan: 10,
+    scrollPaddingStart: 42,
+    scrollPaddingEnd: 48,
+    initialRect: { width: 960, height: 600 },
+    enabled: virtualized,
+  });
+
+  // Ref disinkronkan dalam efek sebelum efek auto-focus agar callback stabil
+  // (`HeadingRowView` memo) dan navigasi/auto-focus virtual selalu membaca state terbaru.
+  const displayRowsRef = useRef(displayRows);
+  const identityByKeyRef = useRef(identityByKey);
+  const structureSignatureRef = useRef(structureSignature);
+  const queryRef = useRef(query);
+  const rowsRef = useRef(rows);
+  const virtualizedRef = useRef(virtualized);
+  const virtualizerRef = useRef(virtualizer);
+
+  useEffect(() => {
+    displayRowsRef.current = displayRows;
+    identityByKeyRef.current = identityByKey;
+    structureSignatureRef.current = structureSignature;
+    queryRef.current = query;
+    rowsRef.current = rows;
+    virtualizedRef.current = virtualized;
+    virtualizerRef.current = virtualizer;
+  }, [
+    displayRows,
+    identityByKey,
+    structureSignature,
+    query,
+    rows,
+    virtualized,
+    virtualizer,
+  ]);
+
+  /**
+   * Fokuskan kontrol di dalam baris item tertentu. Bila virtualisasi sedang
+   * aktif dan baris target belum ter-mount pada frame saat ini, ulangi lewat
+   * `requestAnimationFrame` beberapa frame hingga virtualizer me-mount baris.
+   */
+  const focusRowControlWithRetry = useCallback(
+    (
+      itemId: string,
+      resolveControl: (rowEl: HTMLTableRowElement) => HTMLElement | null,
+      options?: {
+        scrollIntoView?: boolean;
+        preventScroll?: boolean;
+        maxFrames?: number;
+      },
+    ) => {
+      cancelPendingFocus();
+      let remaining = options?.maxFrames ?? 8;
+
+      const attempt = () => {
+        focusRafRef.current = null;
+        const container = tableRef.current;
+        if (!container) return;
+
+        const rowEl = findItemRowElement(container, itemId);
+        if (rowEl) {
+          if (options?.scrollIntoView) {
+            rowEl.scrollIntoView?.({ block: "nearest" });
+          }
+          const control = resolveControl(rowEl);
+          if (control) {
+            if (options?.preventScroll) {
+              control.focus({ preventScroll: true });
+            } else {
+              control.focus();
+            }
+            return;
+          }
+        }
+
+        if (remaining > 0) {
+          remaining -= 1;
+          focusRafRef.current = requestAnimationFrame(attempt);
+        }
+      };
+
+      attempt();
+    },
+    [cancelPendingFocus],
+  );
+
   /**
    * Setelah item baru masuk, gulir barisnya ke viewport dan fokuskan input
    * uraian. Hanya ID yang benar-benar baru yang memicu ini, sehingga edit
@@ -449,18 +690,34 @@ export function WorkItemsTable({
     if (hasAutoFocus) onAutoFocusHandled?.();
     if (!targetId) return;
 
+    if (virtualizedRef.current) {
+      const rowIndex = rowsRef.current.findIndex(
+        (entry) => entry.kind === "item" && entry.item.id === targetId,
+      );
+      if (rowIndex < 0) return;
+
+      virtualizerRef.current.scrollToIndex(rowIndex, { align: "center" });
+      focusRowControlWithRetry(
+        targetId,
+        (rowEl) =>
+          rowEl.querySelector<HTMLInputElement>(
+            'input[data-description-input="true"]',
+          ),
+        { preventScroll: true, maxFrames: 10 },
+      );
+      return;
+    }
+
     const container = tableRef.current;
     if (!container) return;
-    const row = Array.from(
-      container.querySelectorAll<HTMLTableRowElement>("tr[data-item-id]"),
-    ).find((entry) => entry.dataset.itemId === targetId);
+    const row = findItemRowElement(container, targetId);
     if (!row) return;
 
     row.scrollIntoView?.({ block: "nearest" });
     row
       .querySelector<HTMLInputElement>('input[data-description-input="true"]')
       ?.focus();
-  }, [itemIds, autoFocusItemId, onAutoFocusHandled]);
+  }, [itemIds, autoFocusItemId, onAutoFocusHandled, focusRowControlWithRetry]);
 
   const clearSearch = useCallback(() => setQuery(""), []);
   const handleFocusItem = useCallback((id: string) => setFocusedItemId(id), []);
@@ -472,15 +729,16 @@ export function WorkItemsTable({
 
   const toggleGroup = useCallback(
     (headingKey: string) => {
-      const id = identityByKey.get(headingKey);
+      const id = identityByKeyRef.current.get(headingKey);
       if (!id) return;
 
       commitActiveInput();
+      const signature = structureSignatureRef.current;
       setCollapseState((current) =>
-        toggleCollapseState(current, structureSignature, id),
+        toggleCollapseState(current, signature, id),
       );
     },
-    [commitActiveInput, identityByKey, structureSignature],
+    [commitActiveInput],
   );
 
   const collapseAllGroups = useCallback(() => {
@@ -499,7 +757,7 @@ export function WorkItemsTable({
   const runAdd = useCallback(
     async (target: string, context?: HierarchyContext) => {
       if (addingRef.current) return;
-      if (query) setQuery("");
+      if (queryRef.current) setQuery("");
       addingRef.current = true;
       setAddingTarget(target);
       try {
@@ -511,24 +769,28 @@ export function WorkItemsTable({
         setAddingTarget(null);
       }
     },
-    [onAddItem, query],
+    [onAddItem],
   );
 
   const handleAddFromHeading = useCallback(
     async (context: HierarchyContext, headingKey: string) => {
       if (addingRef.current) return;
 
+      const currentDisplayRows = displayRowsRef.current;
+      const currentIdentityByKey = identityByKeyRef.current;
+      const currentSignature = structureSignatureRef.current;
+
       // Cari identitas GROUP utama yang menaungi heading ini agar grup yang
       // sedang terlipat otomatis terbuka sebelum item baru ditambahkan.
-      let groupId = identityByKey.get(headingKey);
+      let groupId = currentIdentityByKey.get(headingKey);
       if (!groupId) {
-        const index = displayRows.findIndex(
+        const index = currentDisplayRows.findIndex(
           (row) => row.kind === "heading" && row.key === headingKey,
         );
         for (let cursor = index; cursor >= 0; cursor -= 1) {
-          const row = displayRows[cursor];
+          const row = currentDisplayRows[cursor];
           if (row.kind === "heading" && row.depth === 0) {
-            groupId = identityByKey.get(row.key);
+            groupId = currentIdentityByKey.get(row.key);
             break;
           }
           if (row.kind === "subtotal" && row.depth === 0) break;
@@ -539,16 +801,16 @@ export function WorkItemsTable({
       if (rootGroupId) {
         commitActiveInput();
         setCollapseState((current) => {
-          if (current.signature !== structureSignature) return current;
+          if (current.signature !== currentSignature) return current;
           if (!current.collapsed.has(rootGroupId)) return current;
           const next = new Set(current.collapsed);
           next.delete(rootGroupId);
-          return { signature: structureSignature, collapsed: next };
+          return { signature: currentSignature, collapsed: next };
         });
       }
       await runAdd(`heading:${headingKey}`, context);
     },
-    [commitActiveInput, displayRows, identityByKey, runAdd, structureSignature],
+    [commitActiveInput, runAdd],
   );
 
   /**
@@ -557,6 +819,8 @@ export function WorkItemsTable({
    *   sebelumnya/berikutnya, termasuk pemicu satuan saat Select tertutup;
    * - Enter/Shift+Enter pada input teks pindah ke baris bawah/atas.
    * Saat popup Select terbuka, panah dibiarkan ditangani Select itu sendiri.
+   * Pada mode tervirtualisasi, baris target di luar jendela DOM digulir dulu
+   * lewat `virtualizer.scrollToIndex` lalu difokuskan begitu ter-mount.
    */
   const handleTableKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -592,17 +856,61 @@ export function WorkItemsTable({
         return;
       }
 
-      const rows = Array.from(body.rows);
-      const startIndex = rows.indexOf(row);
       const cellIndex = Array.from(row.cells).indexOf(cell);
-      if (startIndex < 0 || cellIndex < 0) return;
+      if (cellIndex < 0) return;
+
+      if (virtualizedRef.current) {
+        const currentItemId = row.dataset.itemId;
+        if (!currentItemId) return;
+
+        const currentRows = rowsRef.current;
+        const currentRowIndex = currentRows.findIndex(
+          (entry) => entry.kind === "item" && entry.item.id === currentItemId,
+        );
+        if (currentRowIndex < 0) return;
+
+        let targetRowIndex = -1;
+        let targetItemId: string | null = null;
+        for (
+          let index = currentRowIndex + step;
+          index >= 0 && index < currentRows.length;
+          index += step
+        ) {
+          const candidate = currentRows[index];
+          if (candidate.kind === "item") {
+            targetRowIndex = index;
+            targetItemId = candidate.item.id;
+            break;
+          }
+        }
+
+        if (targetRowIndex < 0 || !targetItemId) return;
+
+        event.preventDefault();
+        if (isUnitTrigger) event.stopPropagation();
+
+        virtualizerRef.current.scrollToIndex(targetRowIndex, { align: "auto" });
+        focusRowControlWithRetry(
+          targetItemId,
+          (rowEl) =>
+            rowEl.cells[cellIndex]?.querySelector<HTMLElement>(
+              "input, [data-unit-trigger='true']",
+            ) ?? null,
+          { preventScroll: true, maxFrames: 10 },
+        );
+        return;
+      }
+
+      const domRows = Array.from(body.rows);
+      const startIndex = domRows.indexOf(row);
+      if (startIndex < 0) return;
 
       for (
         let index = startIndex + step;
-        index >= 0 && index < rows.length;
+        index >= 0 && index < domRows.length;
         index += step
       ) {
-        const nextControl = rows[index].cells[cellIndex]?.querySelector<HTMLElement>(
+        const nextControl = domRows[index].cells[cellIndex]?.querySelector<HTMLElement>(
           "input, [data-unit-trigger='true']",
         );
         if (nextControl) {
@@ -613,12 +921,56 @@ export function WorkItemsTable({
         }
       }
     },
-    [],
+    [focusRowControlWithRetry],
   );
+
+  const renderDisplayRow = (row: DisplayRow) => {
+    if (row.kind === "heading") {
+      return (
+        <HeadingRowView
+          key={row.key}
+          row={row}
+          meta={row.depth === 0 ? groupMeta.get(row.key) : undefined}
+          collapsed={collapsedKeys.has(row.key)}
+          canToggle={!isSearching}
+          onToggle={row.depth === 0 ? toggleGroup : undefined}
+          onAdd={handleAddFromHeading}
+          adding={addingTarget === `heading:${row.key}`}
+          addDisabled={addingTarget !== null}
+        />
+      );
+    }
+
+    if (row.kind === "subtotal") {
+      return <SubtotalRowView key={row.key} row={row} />;
+    }
+
+    return (
+      <ItemRowView
+        key={row.key}
+        row={row}
+        onChangeItem={onChangeItem}
+        onRemoveItem={onRemoveItem}
+        onFocusItem={handleFocusItem}
+        onBlurItem={handleBlurItem}
+      />
+    );
+  };
+
+  const virtualItems = virtualized ? virtualizer.getVirtualItems() : [];
+  const topSpacerHeight =
+    virtualized && virtualItems.length > 0 ? virtualItems[0].start : 0;
+  const bottomSpacerHeight =
+    virtualized && virtualItems.length > 0
+      ? Math.max(
+          0,
+          virtualizer.getTotalSize() -
+            virtualItems[virtualItems.length - 1].end,
+        )
+      : 0;
 
   return (
     <div
-      ref={tableRef}
       onKeyDownCapture={handleTableKeyDown}
       className="overflow-hidden rounded-xl border border-border bg-surface shadow-card"
     >
@@ -682,7 +1034,7 @@ export function WorkItemsTable({
         </div>
       </div>
 
-      <div className="relative max-h-[70dvh] overflow-auto">
+      <div ref={tableRef} className="relative max-h-[70dvh] overflow-auto">
         <table className="w-full min-w-[880px] border-collapse text-sm">
           <caption className="sr-only">
             Daftar pekerjaan RAB beserta kelompok dan subtotal
@@ -729,58 +1081,33 @@ export function WorkItemsTable({
                   </button>
                 </td>
               </tr>
-            ) : (
-              rows.map((row: DisplayRow) => {
-              if (row.kind === "heading") {
-                return (
-                  <HeadingRowView
-                    key={row.key}
-                    row={row}
-                    meta={row.depth === 0 ? groupMeta.get(row.key) : undefined}
-                    collapsed={collapsedKeys.has(row.key)}
-                    canToggle={!isSearching}
-                    onToggle={row.depth === 0 ? toggleGroup : undefined}
-                    onAdd={handleAddFromHeading}
-                    adding={addingTarget === `heading:${row.key}`}
-                    addDisabled={addingTarget !== null}
-                  />
-                );
-              }
-
-              if (row.kind === "subtotal") {
-                return (
-                  <tr
-                    key={row.key}
-                    className={cn("border-b border-border/70", SUBTOTAL_STYLES[row.depth])}
-                  >
+            ) : virtualized ? (
+              <>
+                {topSpacerHeight > 0 ? (
+                  <tr aria-hidden="true" data-virtual-spacer="top">
                     <td
-                      colSpan={5}
-                      className={cn(
-                        "px-3 py-1.5 text-right text-[13px]",
-                        SUBTOTAL_INDENT[row.depth],
-                      )}
-                    >
-                      {row.label}
-                    </td>
-                    <td className="px-3 py-1.5 text-right text-[13px] font-medium whitespace-nowrap tabular-nums">
-                      {formatIDRMoney(row.amount)}
-                    </td>
-                    <td />
+                      colSpan={7}
+                      className="p-0"
+                      style={{ height: topSpacerHeight }}
+                    />
                   </tr>
-                );
-              }
-
-              return (
-                <ItemRowView
-                  key={row.key}
-                  row={row}
-                  onChangeItem={onChangeItem}
-                  onRemoveItem={onRemoveItem}
-                  onFocusItem={handleFocusItem}
-                  onBlurItem={handleBlurItem}
-                />
-              );
-              })
+                ) : null}
+                {virtualItems.map((virtualRow) => {
+                  const row = rows[virtualRow.index];
+                  return row ? renderDisplayRow(row) : null;
+                })}
+                {bottomSpacerHeight > 0 ? (
+                  <tr aria-hidden="true" data-virtual-spacer="bottom">
+                    <td
+                      colSpan={7}
+                      className="p-0"
+                      style={{ height: bottomSpacerHeight }}
+                    />
+                  </tr>
+                ) : null}
+              </>
+            ) : (
+              rows.map(renderDisplayRow)
             )}
           </tbody>
           <tfoot>

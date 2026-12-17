@@ -1,9 +1,76 @@
 import { useMemo } from "react";
 
 import { formatIDRMoney, formatPercent } from "@/lib/format";
-import { summarizeGroups } from "@/lib/rab-hierarchy";
+import { calculateItemAmount } from "@/lib/rab-calc";
+import {
+  summarizeGroups,
+  type DisplayRow,
+  type GroupSummary,
+  type GroupSummaryRow,
+} from "@/lib/rab-hierarchy";
 import { cn } from "@/lib/utils";
 import type { RabWorkItem } from "@/types";
+
+/**
+ * Hitung `GroupSummary` langsung dari `displayRows` dalam satu lintasan O(n),
+ * identik dengan `summarizeGroups()` tanpa memanggil `buildDisplayRows()` ulang.
+ */
+function summarizeDisplayRows(
+  displayRows: DisplayRow[],
+  ungroupedLabel = "Tanpa kelompok",
+): GroupSummary {
+  const rows: GroupSummaryRow[] = [];
+  let currentGroup: GroupSummaryRow | null = null;
+  let ungrouped: GroupSummaryRow | null = null;
+  let itemCount = 0;
+  let total = 0;
+
+  const ungroupedBucket = (): GroupSummaryRow => {
+    if (!ungrouped) {
+      ungrouped = {
+        key: "ungrouped",
+        label: ungroupedLabel,
+        itemCount: 0,
+        amount: 0,
+      };
+    }
+    return ungrouped;
+  };
+
+  for (const row of displayRows) {
+    if (row.kind === "heading") {
+      if (row.depth === 0) {
+        currentGroup = {
+          key: `group-${rows.length}`,
+          label: row.label,
+          itemCount: 0,
+          amount: 0,
+        };
+        rows.push(currentGroup);
+      }
+      continue;
+    }
+
+    if (row.kind !== "item") continue;
+
+    const amount = calculateItemAmount(row.item);
+    itemCount += 1;
+    total += amount;
+
+    if (row.item.groupName && currentGroup) {
+      currentGroup.itemCount += 1;
+      currentGroup.amount += amount;
+    } else {
+      const bucket = ungroupedBucket();
+      bucket.itemCount += 1;
+      bucket.amount += amount;
+    }
+  }
+
+  if (ungrouped) rows.push(ungrouped);
+
+  return { rows, itemCount, total };
+}
 
 /**
  * Rekap anggaran per GROUP utama.
@@ -15,15 +82,21 @@ import type { RabWorkItem } from "@/types";
  */
 export function RabSummary({
   items,
+  displayRows,
   total,
   className,
 }: {
   items: RabWorkItem[];
+  /** Baris tampilan terkomputasi bersama agar tidak membangun hierarki ganda. */
+  displayRows?: DisplayRow[];
   /** Grand total dari `calculateRabTotal` (sumber yang sama dengan tabel). */
   total: number;
   className?: string;
 }) {
-  const summary = useMemo(() => summarizeGroups(items), [items]);
+  const summary = useMemo(
+    () => (displayRows ? summarizeDisplayRows(displayRows) : summarizeGroups(items)),
+    [displayRows, items],
+  );
   const grandTotal = total || 0;
 
   const percentageOf = (amount: number) =>

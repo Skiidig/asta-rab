@@ -211,23 +211,47 @@ function providerFixture(updateDocumentRecord, overrides = {}) {
   const slots = [];
   const effects = [];
   let cursor = 0;
+  let stateUpdates = 0;
+  function depsEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!Object.is(a[i], b[i])) return false;
+    }
+    return true;
+  }
   function useState(initial) {
     const slot = cursor++;
-    if (!(slot in slots)) slots[slot] = initial;
+    if (!(slot in slots)) {
+      slots[slot] = typeof initial === "function" ? initial() : initial;
+    }
     return [slots[slot], (next) => {
-      slots[slot] = typeof next === "function" ? next(slots[slot]) : next;
+      const resolved = typeof next === "function" ? next(slots[slot]) : next;
+      if (!Object.is(slots[slot], resolved)) {
+        slots[slot] = resolved;
+        stateUpdates += 1;
+      }
     }];
+  }
+  function memoize(compute, deps) {
+    const slot = cursor++;
+    const prev = slots[slot];
+    if (prev && depsEqual(prev.deps, deps)) return prev.value;
+    const value = compute();
+    slots[slot] = { deps, value };
+    return value;
   }
   const copies = [];
   const inserted = [];
   const load = sourceLoader({
     react: {
       createContext: () => ({ Provider: "provider" }),
-      useCallback: (callback) => callback,
+      useCallback: (callback, deps) => memoize(() => callback, deps),
+      useContext: () => null,
       useEffect: (effect) => effects.push(effect),
-      useMemo: (compute) => compute(),
+      useMemo: memoize,
       useRef: (current) => useState({ current })[0],
       useState,
+      useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     },
     "@/components/providers/auth-provider": { useAuth: () => ({ status: "authenticated" }) },
     "@/lib/legacy-migration": { getLegacyMigrationSummary: () => null },
@@ -235,6 +259,7 @@ function providerFixture(updateDocumentRecord, overrides = {}) {
     "@/lib/supabase/data": {
       EMPTY_WORKSPACE: { documents: [], items: {}, projects: [] },
       fetchWorkspace: async () => workspaceFixture(),
+      fetchDocumentItems: async () => undefined,
       recomputeWorkspace: (state) => state,
       updateDocumentRecord,
       countDocumentItems: async () => 1,
@@ -250,12 +275,21 @@ function providerFixture(updateDocumentRecord, overrides = {}) {
     },
   });
   const { DataProvider } = load("components/providers/data-provider.tsx");
+  let lastElement = null;
   function render() {
     cursor = 0;
     effects.length = 0;
-    return DataProvider({ children: null }).props.value;
+    lastElement = DataProvider({ children: null });
+    return lastElement.props.value;
   }
-  return { render, copies, inserted, startLifecycle: () => effects.at(-1)() };
+  return {
+    render,
+    copies,
+    inserted,
+    getStateUpdates: () => stateUpdates,
+    getSaveStateStore: () => lastElement?.props?.children?.props?.value ?? null,
+    startLifecycle: () => effects.at(-1)(),
+  };
 }
 
 function editorFixture(readData) {
@@ -647,24 +681,31 @@ test("duplicate copies an empty document reloaded from Supabase only when its co
   const createdAt = "2026-10-01T00:00:00Z";
   const rows = {
     projects: [{ id: source.projectId, name: "Project", status: "active", created_at: createdAt }],
-    rab_documents: [{
+    rab_document_summaries: [{
       id: documentId,
       project_id: source.projectId,
       title: source.title,
       date: source.date,
       created_at: createdAt,
+      item_count: 0,
+      total: 0,
     }],
     rab_items: [],
   };
-  const { fetchWorkspace } = sourceLoader({
+  const { fetchWorkspace, fetchDocumentItems } = sourceLoader({
     "./client": {
       getSupabaseClient: () => ({
         from(table) {
+          let filtered = rows[table] ?? [];
           return {
             select() { return this; },
+            eq(col, val) {
+              filtered = filtered.filter((row) => row[col] === val);
+              return this;
+            },
             order() { return this; },
             async range(from, to) {
-              return { data: rows[table].slice(from, to + 1), error: null };
+              return { data: filtered.slice(from, to + 1), error: null };
             },
           };
         },
@@ -675,6 +716,7 @@ test("duplicate copies an empty document reloaded from Supabase only when its co
   const countChecks = [];
   const { render, copies, inserted } = providerFixture(undefined, {
     fetchWorkspace,
+    fetchDocumentItems,
     countDocumentItems: async (id) => {
       countChecks.push(id);
       return storedCount;
@@ -738,6 +780,7 @@ function comparisonFixture(data) {
   const errors = [];
   const load = sourceLoader({
     react: {
+      useEffect: (effect) => { effect(); },
       useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
       useMemo: (compute) => compute(),
     },
@@ -1316,4 +1359,359 @@ test("M8 regression: adding into a legacy document initializes sequential sortOr
     .sort((a, b) => a.sortOrder - b.sortOrder)
     .map((entry) => entry.id);
   assert.deepEqual(sortedIds, ["leg-a", created.id, "leg-b", "leg-c"]);
+});
+
+test("C3 lazy load: ensureDocumentItems deduplicates concurrent fetches, caches items, and auto-loads on export/duplicate/compare", async () => {
+  const pendingFetch = new Map();
+  const fetchCalls = [];
+  const { recomputeWorkspace } = sourceLoader({
+    "./client": { getSupabaseClient: () => ({}) },
+  })("lib/supabase/data.ts");
+
+  const summaryWorkspace = recomputeWorkspace({
+    projects: [{
+      id: source.projectId,
+      name: "Project",
+      client: "",
+      location: "",
+      startDate: "",
+      status: "active",
+      createdAt: "2026-10-01T00:00:00Z",
+      documentCount: 0,
+      totalRab: 0,
+    }],
+    documents: [
+      {
+        ...source,
+        number: "RAB-2026-AAA",
+        projectName: "",
+        total: 300,
+        itemCount: 1,
+        createdAt: "2026-10-02T00:00:00Z",
+      },
+      {
+        ...comparisonDocument,
+        number: "RAB-2026-BBB",
+        projectName: "",
+        total: 500,
+        itemCount: 1,
+        createdAt: "2026-10-01T00:00:00Z",
+      },
+    ],
+    items: {},
+  });
+
+  // Summary totals and counts are preserved before any rab_items are loaded.
+  assert.equal(summaryWorkspace.projects[0].totalRab, 800);
+  assert.equal(summaryWorkspace.documents[0].total, 300);
+  assert.equal(summaryWorkspace.documents[0].itemCount, 1);
+
+  const { render, inserted } = providerFixture(undefined, {
+    fetchWorkspace: async () => summaryWorkspace,
+    recomputeWorkspace,
+    countDocumentItems: async () => 1,
+    createDocumentRecord: async (input) => ({
+      ...input,
+      id: "copy",
+      number: "RAB-2026-COPY",
+      projectName: "",
+      total: 0,
+      itemCount: 0,
+      createdAt: "2026-10-03T00:00:00Z",
+    }),
+    fetchDocumentItems: (rabId) => {
+      fetchCalls.push(rabId);
+      const req = deferred();
+      pendingFetch.set(rabId, req);
+      return req.promise;
+    },
+  });
+
+  await render().refresh();
+  assert.equal(render().getDocumentItemsStatus(documentId), "idle");
+  assert.equal(render().getDocumentItemsStatus(comparisonId), "idle");
+
+  // Two concurrent calls coalesce into one fetchDocumentItems call.
+  const firstCall = render().ensureDocumentItems(documentId);
+  const secondCall = render().ensureDocumentItems(documentId);
+  assert.equal(firstCall, secondCall);
+  assert.deepEqual(fetchCalls, [documentId]);
+  assert.equal(render().getDocumentItemsStatus(documentId), "loading");
+
+  const doc1Items = [{ ...item, volume: 3, unitPrice: 100 }];
+  pendingFetch.get(documentId).resolve(doc1Items);
+  const [res1, res2] = await Promise.all([firstCall, secondCall]);
+  assert.deepEqual(res1, doc1Items);
+  assert.deepEqual(res2, doc1Items);
+  assert.equal(render().getDocumentItemsStatus(documentId), "ready");
+
+  // Subsequent ensureDocumentItems hits cache without another fetch.
+  const cached = await render().ensureDocumentItems(documentId);
+  assert.deepEqual(cached, doc1Items);
+  assert.deepEqual(fetchCalls, [documentId]);
+
+  // getExportSnapshot auto-loads an unloaded document (comparisonId).
+  const exporting = render().getExportSnapshot(comparisonId);
+  await settledTurn();
+  assert.deepEqual(fetchCalls, [documentId, comparisonId]);
+  const doc2Items = [{ ...item, id: comparisonItemId, volume: 5, unitPrice: 100 }];
+  pendingFetch.get(comparisonId).resolve(doc2Items);
+  const exportDetail = await exporting;
+  assert.deepEqual(exportDetail.items, doc2Items);
+  assert.equal(render().getDocumentItemsStatus(comparisonId), "ready");
+
+  // Refresh resets cache so duplicateDocument and getComparisonSnapshot must
+  // auto-load unloaded documents before reading/copying.
+  await render().refresh();
+  fetchCalls.length = 0;
+  pendingFetch.clear();
+  assert.equal(render().getDocumentItemsStatus(documentId), "idle");
+  assert.equal(render().getDocumentItemsStatus(comparisonId), "idle");
+
+  const duplicating = render().duplicateDocument(documentId);
+  await settledTurn();
+  assert.deepEqual(fetchCalls, [documentId]);
+  pendingFetch.get(documentId).resolve(doc1Items);
+  await duplicating;
+  assert.deepEqual(inserted[0].items, [
+    { description: item.description, volume: 3, unit: item.unit, unitPrice: 100 },
+  ]);
+
+  const comparing = render().getComparisonSnapshot(documentId, comparisonId);
+  await settledTurn();
+  // documentId is now cached; only comparisonId is fetched.
+  assert.deepEqual(fetchCalls, [documentId, comparisonId]);
+  pendingFetch.get(comparisonId).resolve(doc2Items);
+  const [baseDetail, compDetail] = await comparing;
+  assert.deepEqual(baseDetail.items, doc1Items);
+  assert.deepEqual(compDetail.items, doc2Items);
+});
+
+test("C3 fallback: fetchWorkspace falls back safely when rab_document_summaries view is missing", async () => {
+  const createdAt = "2026-10-01T00:00:00Z";
+  const tablesQueried = [];
+  const rows = {
+    projects: [{ id: source.projectId, name: "Project", status: "active", created_at: createdAt }],
+    rab_documents: [{
+      id: documentId,
+      project_id: source.projectId,
+      title: source.title,
+      date: source.date,
+      created_at: createdAt,
+    }],
+    rab_items: [
+      { rab_id: documentId, volume: 2, unit_price: 150 },
+      { rab_id: documentId, volume: 3, unit_price: 200 },
+    ],
+  };
+
+  const { fetchWorkspace } = sourceLoader({
+    "./client": {
+      getSupabaseClient: () => ({
+        from(table) {
+          tablesQueried.push(table);
+          return {
+            select() { return this; },
+            order() { return this; },
+            async range(from, to) {
+              if (table === "rab_document_summaries") {
+                return {
+                  data: null,
+                  error: { code: "PGRST205", message: "Could not find the table 'public.rab_document_summaries'" },
+                };
+              }
+              return { data: rows[table].slice(from, to + 1), error: null };
+            },
+          };
+        },
+      }),
+    },
+  })("lib/supabase/data.ts");
+
+  const workspace = await fetchWorkspace();
+  assert.ok(tablesQueried.includes("rab_document_summaries"));
+  assert.ok(tablesQueried.includes("rab_documents"));
+  assert.equal(workspace.documents.length, 1);
+  assert.equal(workspace.documents[0].itemCount, 2);
+  assert.equal(workspace.documents[0].total, 900);
+  assert.equal(workspace.projects[0].totalRab, 900);
+  // Still lazy: full RabWorkItem collections are not populated.
+  assert.deepEqual(workspace.items, {});
+});
+
+test("H9 O(1) delta update: updateWorkItem updates target totals accurately while preserving untouched document and project references", async () => {
+  const { recomputeWorkspace } = sourceLoader({
+    "./client": { getSupabaseClient: () => ({}) },
+  })("lib/supabase/data.ts");
+
+  const initial = recomputeWorkspace({
+    projects: [
+      {
+        id: "p1",
+        name: "Project 1",
+        client: "",
+        location: "",
+        startDate: "",
+        status: "active",
+        createdAt: "2026-10-02T00:00:00Z",
+        documentCount: 0,
+        totalRab: 0,
+      },
+      {
+        id: "p2",
+        name: "Project 2",
+        client: "",
+        location: "",
+        startDate: "",
+        status: "active",
+        createdAt: "2026-10-01T00:00:00Z",
+        documentCount: 0,
+        totalRab: 0,
+      },
+    ],
+    documents: [
+      {
+        id: "doc-1",
+        number: "RAB-2026-1",
+        projectId: "p1",
+        projectName: "",
+        title: "Doc 1",
+        date: "2026-10-01",
+        total: 0,
+        itemCount: 0,
+        createdAt: "2026-10-03T00:00:00Z",
+      },
+      {
+        id: "doc-2",
+        number: "RAB-2026-2",
+        projectId: "p1",
+        projectName: "",
+        title: "Doc 2",
+        date: "2026-10-01",
+        total: 400,
+        itemCount: 2,
+        createdAt: "2026-10-02T00:00:00Z",
+      },
+      {
+        id: "doc-3",
+        number: "RAB-2026-3",
+        projectId: "p2",
+        projectName: "",
+        title: "Doc 3",
+        date: "2026-10-01",
+        total: 900,
+        itemCount: 3,
+        createdAt: "2026-10-01T00:00:00Z",
+      },
+    ],
+    items: {
+      "doc-1": [
+        { id: "i1", description: "Item 1", volume: 2, unit: "m2", unitPrice: 100 },
+        { id: "i2", description: "Item 2", volume: 1, unit: "m2", unitPrice: 50 },
+      ],
+    },
+  });
+
+  let recomputeCalls = 0;
+  const { render } = providerFixture(undefined, {
+    fetchWorkspace: async () => initial,
+    recomputeWorkspace: (state) => {
+      recomputeCalls += 1;
+      return recomputeWorkspace(state);
+    },
+    updateWorkItemRecord: async () => null,
+  });
+
+  await render().refresh();
+  const before = render();
+  const doc1Before = before.getDocument("doc-1");
+  const doc2Before = before.getDocument("doc-2");
+  const doc3Before = before.getDocument("doc-3");
+  const p1Before = before.getProject("p1");
+  const p2Before = before.getProject("p2");
+
+  assert.equal(doc1Before.total, 250);
+  assert.equal(p1Before.totalRab, 650);
+  assert.equal(p2Before.totalRab, 900);
+
+  // Price/volume edit: updates ONLY doc-1 total & p1 totalRab without calling recomputeWorkspace.
+  recomputeCalls = 0;
+  before.updateWorkItem("doc-1", "i1", { volume: 3, unitPrice: 250 }); // 200 -> 750 (+550)
+  const afterPrice = render();
+  assert.equal(recomputeCalls, 0);
+  assert.equal(afterPrice.getDocument("doc-1").total, 800);
+  assert.equal(afterPrice.getProject("p1").totalRab, 1200);
+  assert.equal(afterPrice.getProject("p2").totalRab, 900);
+
+  // Untouched documents and projects keep exact object references!
+  assert.strictEqual(afterPrice.getDocument("doc-2"), doc2Before);
+  assert.strictEqual(afterPrice.getDocument("doc-3"), doc3Before);
+  assert.strictEqual(afterPrice.getProject("p2"), p2Before);
+
+  // Non-numeric edit (delta === 0): keeps documents and projects arrays completely untouched!
+  const docsRefBefore = afterPrice.documents;
+  const projectsRefBefore = afterPrice.projects;
+  afterPrice.updateWorkItem("doc-1", "i1", { description: "Updated desc" });
+  const afterDesc = render();
+  assert.equal(recomputeCalls, 0);
+  assert.strictEqual(afterDesc.documents, docsRefBefore);
+  assert.strictEqual(afterDesc.projects, projectsRefBefore);
+  assert.equal(afterDesc.getDocumentDetail("doc-1").items[0].description, "Updated desc");
+});
+
+test("H9 split SaveState: save phase transitions do not recreate DataProvider context value", async () => {
+  const firstWrite = deferred();
+  const retryWrite = deferred();
+  let writeAttempt = 0;
+  const { render, getStateUpdates, getSaveStateStore } = providerFixture(undefined, {
+    updateWorkItemRecord: () => {
+      writeAttempt += 1;
+      return writeAttempt === 1 ? firstWrite.promise : retryWrite.promise;
+    },
+  });
+
+  await render().refresh();
+  const data = render();
+
+  const observedPhases = [];
+  const store = getSaveStateStore();
+  assert.ok(store, "SaveStateStore should be provided inside DataProvider");
+  const unsubscribe = store.subscribe(() => {
+    observedPhases.push(store.get(documentId).phase);
+  });
+
+  // Trigger an edit -> queue enters "pending".
+  data.updateWorkItem(documentId, itemId, { description: "Edited" });
+  const ctxPending = render();
+  assert.equal(ctxPending.getDocumentSaveState(documentId).phase, "pending");
+
+  const updatesBeforeFlush = getStateUpdates();
+
+  // Transition pending -> saving -> error without changing workspace state.
+  const flushing = ctxPending.flushDocumentWrites(documentId);
+  await settledTurn();
+  assert.equal(ctxPending.getDocumentSaveState(documentId).phase, "saving");
+  assert.strictEqual(render(), ctxPending);
+  assert.equal(getStateUpdates(), updatesBeforeFlush);
+
+  firstWrite.reject(new Error("offline"));
+  await assert.rejects(flushing, /offline/);
+  assert.equal(ctxPending.getDocumentSaveState(documentId).phase, "error");
+  assert.strictEqual(render(), ctxPending);
+  assert.equal(getStateUpdates(), updatesBeforeFlush);
+
+  // Transition error -> saving -> saved (server returns matching item so no state change).
+  const retrying = ctxPending.retryDocumentSave(documentId);
+  await settledTurn();
+  assert.equal(ctxPending.getDocumentSaveState(documentId).phase, "saving");
+  assert.strictEqual(render(), ctxPending);
+
+  retryWrite.resolve({ ...item, description: "Edited" });
+  await retrying;
+  assert.equal(ctxPending.getDocumentSaveState(documentId).phase, "saved");
+  assert.strictEqual(render(), ctxPending);
+  assert.equal(getStateUpdates(), updatesBeforeFlush);
+
+  unsubscribe();
+  assert.deepEqual(observedPhases, ["pending", "saving", "error", "saving", "saved"]);
 });

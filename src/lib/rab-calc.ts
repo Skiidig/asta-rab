@@ -25,14 +25,6 @@ export const RAB_UNITS: RabUnit[] = [
   "lembar",
 ];
 
-/** Sensible defaults for a newly added row. */
-export const NEW_WORK_ITEM_DEFAULTS = {
-  description: "",
-  volume: 1,
-  unit: "m2" as RabUnit,
-  unitPrice: 0,
-};
-
 /**
  * Amount for one line item: `volume × unitPrice`.
  * Invalid input (NaN, negative, Infinity) is treated as zero.
@@ -120,8 +112,12 @@ export function parseNumberInput(
   return value;
 }
 
+const numberInputFormatter = new Intl.NumberFormat("id-ID", {
+  maximumFractionDigits: 2,
+});
+
 /** Format a number the way Indonesian users write it: `1.500`, `2,5`. */
 export function formatNumberInput(value: number) {
   if (!Number.isFinite(value)) return "";
-  return new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 }).format(value);
+  return numberInputFormatter.format(value);
 }
