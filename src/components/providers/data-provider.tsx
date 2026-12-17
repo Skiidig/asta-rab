@@ -15,6 +15,16 @@ import { toErrorMessage } from "@/lib/errors";
 import { useAuth } from "@/components/providers/auth-provider";
 import { calculateItemAmount } from "@/lib/rab-calc";
 import {
+  planCreateGroupWithItem,
+  planMoveItemToGroup,
+  planRenameGroup,
+  planReorderItem,
+  type CreateGroupInput,
+  type HierarchyContext,
+  type RenameGroupTarget,
+  type WorkItemStructurePatch,
+} from "@/lib/rab-hierarchy";
+import {
   getLegacyMigrationSummary,
   markLegacyMigrationComplete,
   readLegacySnapshot,
@@ -45,6 +55,7 @@ import {
   updateDocumentRecord,
   updateProjectRecord,
   updateWorkItemRecord,
+  updateWorkItemsStructureRecord,
   type WorkItemPreset,
   type WorkspaceData,
 } from "@/lib/supabase/data";
@@ -283,6 +294,85 @@ function applySingleItemUpdate(
   };
 }
 
+interface StructureUpdateEntry {
+  id: string;
+  patch: WorkItemStructurePatch;
+}
+
+function normalizeStructureText(
+  value: string | null | undefined,
+): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/**
+ * Terapkan patch struktural (label hierarki & `sortOrder`) ke daftar item lokal
+ * tanpa mengubah referensi item yang tidak tersentuh.
+ */
+function applyStructureUpdates(
+  items: RabWorkItem[],
+  updates: StructureUpdateEntry[],
+): RabWorkItem[] {
+  if (updates.length === 0) return items;
+
+  const patches = new Map<string, WorkItemStructurePatch>();
+  for (const update of updates) {
+    patches.set(update.id, update.patch);
+  }
+
+  let changedAny = false;
+  const nextItems = items.map((item) => {
+    const patch = patches.get(item.id);
+    if (!patch) return item;
+
+    const next: RabWorkItem = { ...item };
+    let changed = false;
+
+    if (patch.groupName !== undefined) {
+      const value = normalizeStructureText(patch.groupName);
+      if (item.groupName !== value) {
+        if (value) next.groupName = value;
+        else delete next.groupName;
+        changed = true;
+      }
+    }
+    if (patch.subgroupName !== undefined) {
+      const value = normalizeStructureText(patch.subgroupName);
+      if (item.subgroupName !== value) {
+        if (value) next.subgroupName = value;
+        else delete next.subgroupName;
+        changed = true;
+      }
+    }
+    if (patch.itemGroupName !== undefined) {
+      const value = normalizeStructureText(patch.itemGroupName);
+      if (item.itemGroupName !== value) {
+        if (value) next.itemGroupName = value;
+        else delete next.itemGroupName;
+        changed = true;
+      }
+    }
+    if (patch.sortOrder !== undefined) {
+      const value =
+        typeof patch.sortOrder === "number" && Number.isFinite(patch.sortOrder)
+          ? Math.trunc(patch.sortOrder)
+          : undefined;
+      if (item.sortOrder !== value) {
+        if (value !== undefined) next.sortOrder = value;
+        else delete next.sortOrder;
+        changed = true;
+      }
+    }
+
+    if (!changed) return item;
+    changedAny = true;
+    return next;
+  });
+
+  return changedAny ? nextItems : items;
+}
+
 interface DataContextValue {
   status: LoadStatus;
   error: string | null;
@@ -318,6 +408,30 @@ interface DataContextValue {
     documentId: string,
     preset?: WorkItemPreset,
   ) => Promise<RabWorkItem>;
+  /** Buat kelompok baru (GROUP/SUBGROUP/ITEM GROUP) beserta item pertamanya. */
+  createGroupWithItem: (
+    documentId: string,
+    input: CreateGroupInput,
+  ) => Promise<RabWorkItem>;
+  /** Ganti nama satu kemunculan heading kelompok. */
+  renameGroup: (
+    documentId: string,
+    targetPath: RenameGroupTarget,
+    nextName: string,
+    anchorItemId?: string,
+  ) => Promise<void>;
+  /** Pindahkan item ke jalur hierarki lain (termasuk ungrouped). */
+  moveItemToGroup: (
+    documentId: string,
+    itemId: string,
+    targetPath: HierarchyContext,
+  ) => Promise<void>;
+  /** Geser item satu langkah ke atas/bawah di dalam blok hierarkinya. */
+  reorderItem: (
+    documentId: string,
+    itemId: string,
+    direction: "up" | "down",
+  ) => Promise<void>;
   /** Optimistically updates the row and saves it after a short debounce. */
   updateWorkItem: (
     documentId: string,
@@ -1187,6 +1301,155 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     [commit, getQueue],
   );
 
+  const requireDocument = useCallback((documentId: string) => {
+    if (
+      !workspaceRef.current.documents.some(
+        (document) => document.id === documentId,
+      )
+    ) {
+      throw new Error("Dokumen RAB tidak ditemukan.");
+    }
+  }, []);
+
+  const commitStructureUpdates = useCallback(
+    (documentId: string, updates: StructureUpdateEntry[]) => {
+      commit((state) => {
+        const items = state.items[documentId];
+        if (!Array.isArray(items)) return state;
+        const nextItems = applyStructureUpdates(items, updates);
+        if (nextItems === items) return state;
+        return {
+          ...state,
+          items: {
+            ...state.items,
+            [documentId]: nextItems,
+          },
+        };
+      });
+    },
+    [commit],
+  );
+
+  const createGroupWithItem = useCallback(
+    async (
+      documentId: string,
+      input: CreateGroupInput,
+    ): Promise<RabWorkItem> => {
+      requireDocument(documentId);
+      await ensureDocumentItems(documentId);
+      await flushDocumentWrites(documentId);
+
+      const items = workspaceRef.current.items[documentId] ?? [];
+      const plan = planCreateGroupWithItem(items, input);
+
+      if (plan.sortOrderUpdates.length > 0) {
+        const updates: StructureUpdateEntry[] = plan.sortOrderUpdates.map(
+          (update) => ({
+            id: update.id,
+            patch: { sortOrder: update.sortOrder },
+          }),
+        );
+        await updateWorkItemsStructureRecord(updates);
+        commitStructureUpdates(documentId, updates);
+      }
+
+      return getQueue().addItem(documentId, {
+        groupName: plan.groupName,
+        subgroupName: plan.subgroupName,
+        itemGroupName: plan.itemGroupName,
+        sortOrder: plan.sortOrder,
+      });
+    },
+    [
+      commitStructureUpdates,
+      ensureDocumentItems,
+      flushDocumentWrites,
+      getQueue,
+      requireDocument,
+    ],
+  );
+
+  const renameGroup = useCallback(
+    async (
+      documentId: string,
+      targetPath: RenameGroupTarget,
+      nextName: string,
+      anchorItemId?: string,
+    ) => {
+      requireDocument(documentId);
+      await ensureDocumentItems(documentId);
+      await flushDocumentWrites(documentId);
+
+      const items = workspaceRef.current.items[documentId] ?? [];
+      const updates = planRenameGroup(items, targetPath, nextName, anchorItemId);
+      if (updates.length === 0) return;
+
+      await updateWorkItemsStructureRecord(updates);
+      commitStructureUpdates(documentId, updates);
+    },
+    [
+      commitStructureUpdates,
+      ensureDocumentItems,
+      flushDocumentWrites,
+      requireDocument,
+    ],
+  );
+
+  const moveItemToGroup = useCallback(
+    async (
+      documentId: string,
+      itemId: string,
+      targetPath: HierarchyContext,
+    ) => {
+      requireDocument(documentId);
+      await ensureDocumentItems(documentId);
+      await flushDocumentWrites(documentId);
+
+      const items = workspaceRef.current.items[documentId] ?? [];
+      const updates = planMoveItemToGroup(items, itemId, targetPath);
+      if (updates.length === 0) return;
+
+      await updateWorkItemsStructureRecord(updates);
+      commitStructureUpdates(documentId, updates);
+    },
+    [
+      commitStructureUpdates,
+      ensureDocumentItems,
+      flushDocumentWrites,
+      requireDocument,
+    ],
+  );
+
+  const reorderItem = useCallback(
+    async (
+      documentId: string,
+      itemId: string,
+      direction: "up" | "down",
+    ) => {
+      requireDocument(documentId);
+      await ensureDocumentItems(documentId);
+      await flushDocumentWrites(documentId);
+
+      const items = workspaceRef.current.items[documentId] ?? [];
+      const reorderUpdates = planReorderItem(items, itemId, direction);
+      if (reorderUpdates.length === 0) return;
+
+      const updates: StructureUpdateEntry[] = reorderUpdates.map((update) => ({
+        id: update.id,
+        patch: { sortOrder: update.sortOrder },
+      }));
+
+      await updateWorkItemsStructureRecord(updates);
+      commitStructureUpdates(documentId, updates);
+    },
+    [
+      commitStructureUpdates,
+      ensureDocumentItems,
+      flushDocumentWrites,
+      requireDocument,
+    ],
+  );
+
   /**
    * Import Excel: buat dokumen RAB baru lalu isi itemnya.
    *
@@ -1355,6 +1618,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       deleteDocument,
       duplicateDocument,
       addWorkItem,
+      createGroupWithItem,
+      renameGroup,
+      moveItemToGroup,
+      reorderItem,
       updateWorkItem,
       removeWorkItem,
       importDocument,
@@ -1389,6 +1656,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       deleteDocument,
       duplicateDocument,
       addWorkItem,
+      createGroupWithItem,
+      renameGroup,
+      moveItemToGroup,
+      reorderItem,
       updateWorkItem,
       removeWorkItem,
       importDocument,

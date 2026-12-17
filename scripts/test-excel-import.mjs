@@ -97,6 +97,12 @@ const {
 
 const { buildRabWorkbook } = rabExcel;
 
+function worksheetByName(workbook, name) {
+  const sheet = workbook.worksheets.find((worksheet) => worksheet.name === name);
+  assert.ok(sheet, `expected worksheet "${name}"`);
+  return sheet;
+}
+
 function addSheet(workbook, name, rows) {
   const worksheet = workbook.addWorksheet(name);
   rows.forEach((row, rowIndex) => {
@@ -1242,7 +1248,7 @@ test("sanitizeExcelText neutralizes formula injection in RAB Excel export and na
   };
 
   const wb = await buildRabWorkbook(detail, profile);
-  const worksheet = wb.worksheets[0];
+  const worksheet = worksheetByName(wb, "RAB");
   const stringValues = [];
   worksheet.eachRow({ includeEmpty: false }, (row) => {
     row.eachCell({ includeEmpty: false }, (cell) => {
@@ -1261,7 +1267,7 @@ test("sanitizeExcelText neutralizes formula injection in RAB Excel export and na
   const buffer = await rabExcel.rabExcelBuffer(detail, profile);
   assert.ok(buffer instanceof ArrayBuffer);
   const unzipped = unzipSync(new Uint8Array(buffer));
-  const sheetXml = strFromU8(unzipped["xl/worksheets/sheet1.xml"]);
+  const sheetXml = strFromU8(unzipped["xl/worksheets/sheet2.xml"]);
   const header = rabExcel.buildRabExcelHeader(detail, profile);
   assert.ok(
     sheetXml.includes(
@@ -1477,7 +1483,7 @@ test("H4 regression: Excel SUM formulas chunk arguments to at most 250 per SUM",
     items,
   });
 
-  const worksheet = wb.worksheets[0];
+  const worksheet = worksheetByName(wb, "RAB");
   let grandTotalRow = null;
   worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
     if (grandTotalRow !== null) return;
@@ -1524,7 +1530,7 @@ test("M11/L7 regression: Excel formats avoid dangling decimals, headers show (Rp
     { name: "", address: "", phone: "", email: "", currency: "IDR" },
   );
 
-  const worksheet = wb.worksheets[0];
+  const worksheet = worksheetByName(wb, "RAB");
   const values = [];
   worksheet.eachRow({ includeEmpty: false }, (row) => {
     row.eachCell({ includeEmpty: false }, (cell) => {
@@ -1609,4 +1615,380 @@ test("L7 regression: comparison workbook merges the Proyek metadata row label ac
   assert.equal(loadedSheet.views[0].topLeftCell, "A11");
   assert.equal(loadedSheet.pageSetup.orientation, "landscape");
   assert.equal(loadedSheet.pageSetup.printTitlesRow, "10:10");
+});
+
+function recapBaseDetail(items, overrides = {}) {
+  const total = items.reduce(
+    (sum, item) => sum + (Number.isFinite(item.volume) && item.volume > 0 ? item.volume : 0) * (Number.isFinite(item.unitPrice) && item.unitPrice > 0 ? item.unitPrice : 0),
+    0,
+  );
+  return {
+    id: "rab-recap",
+    number: "RAB-2026-RCP",
+    title: "RAB Rekap",
+    projectId: "proj-rcp",
+    projectName: "Proyek Rekap",
+    client: "Klien Rekap",
+    location: "Jakarta",
+    date: "2026-11-22",
+    createdAt: "2026-11-22T00:00:00Z",
+    itemCount: items.length,
+    total,
+    items,
+    ...overrides,
+  };
+}
+
+function findRowByLabel(worksheet, label) {
+  let found = null;
+  worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (found !== null) return;
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      if (found === null && cell.value === label) found = rowNumber;
+    });
+  });
+  return found;
+}
+
+function collectRecapFormulaRows(worksheet) {
+  const rows = [];
+  worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (row.getCell(1).value === "GRAND TOTAL") return;
+    const label = row.getCell(2).value;
+    const amount = row.getCell(3).value;
+    if (amount && typeof amount === "object" && typeof amount.formula === "string") {
+      rows.push({
+        rowNumber,
+        label,
+        formula: amount.formula,
+        result: amount.result ?? 0,
+      });
+    }
+  });
+  return rows;
+}
+
+test("Batch 6A: buildRabWorkbook produces Rekapitulasi then RAB worksheets", async () => {
+  const wb = await buildRabWorkbook(
+    recapBaseDetail([
+      { id: "r1", description: "Item", volume: 1, unit: "m2", unitPrice: 1000 },
+    ]),
+  );
+  assert.deepEqual(
+    wb.worksheets.map((worksheet) => worksheet.name),
+    ["Rekapitulasi", "RAB"],
+  );
+  assert.equal(wb.calcProperties.fullCalcOnLoad, true);
+});
+
+test("Batch 6A: Rekapitulasi rows use cross-sheet formulas to matching level-0 subtotals including repeated group names", async () => {
+  const items = [
+    {
+      id: "m1",
+      description: "Item A1",
+      volume: 1,
+      unit: "m2",
+      unitPrice: 1000,
+      groupName: "Pekerjaan A",
+      sortOrder: 1,
+    },
+    {
+      id: "m2",
+      description: "Item B1",
+      volume: 2,
+      unit: "m2",
+      unitPrice: 500,
+      groupName: "Pekerjaan B",
+      sortOrder: 2,
+    },
+    {
+      id: "m3",
+      description: "Item A2",
+      volume: 3,
+      unit: "m2",
+      unitPrice: 200,
+      groupName: "Pekerjaan A",
+      sortOrder: 3,
+    },
+  ];
+  const wb = await buildRabWorkbook(recapBaseDetail(items));
+  const recapSheet = worksheetByName(wb, "Rekapitulasi");
+  const rabSheet = worksheetByName(wb, "RAB");
+
+  const recapRows = collectRecapFormulaRows(recapSheet);
+  assert.deepEqual(
+    recapRows.map((row) => [row.label, row.result]),
+    [
+      ["Pekerjaan A", 1000],
+      ["Pekerjaan B", 1000],
+      ["Pekerjaan A", 600],
+    ],
+  );
+
+  const referencedRabRows = [];
+  for (const row of recapRows) {
+    const match = /^'RAB'!F(\d+)$/.exec(row.formula);
+    assert.ok(match, `expected cross-sheet reference, got ${row.formula}`);
+    const rabRow = Number(match[1]);
+    referencedRabRows.push(rabRow);
+    const rabAmount = rabSheet.getCell(`F${rabRow}`).value;
+    assert.equal(typeof rabAmount, "object");
+    assert.equal(rabAmount.result ?? 0, row.result);
+    assert.equal(rabSheet.getCell(`A${rabRow}`).value, `Total ${row.label}`);
+  }
+  // Repeated group names must point at their own separate occurrence subtotal.
+  assert.notEqual(referencedRabRows[0], referencedRabRows[2]);
+
+  // Verify formulas and cached results survive an xlsx write/read round-trip.
+  const loaded = new ExcelJS.Workbook();
+  await loaded.xlsx.load(await writeWorkbookBytes(wb));
+  const loadedRecap = loaded.getWorksheet("Rekapitulasi");
+  const loadedRab = loaded.getWorksheet("RAB");
+  const loadedRows = collectRecapFormulaRows(loadedRecap);
+  assert.deepEqual(
+    loadedRows.map((row) => [row.label, row.formula, row.result]),
+    recapRows.map((row) => [row.label, row.formula, row.result]),
+  );
+  for (const row of loadedRows) {
+    const match = /^'RAB'!F(\d+)$/.exec(row.formula);
+    assert.ok(match);
+    const rabAmount = loadedRab.getCell(`F${Number(match[1])}`).value;
+    assert.equal(rabAmount.result ?? 0, row.result);
+  }
+});
+
+test("Batch 6A: Rekapitulasi GRAND TOTAL sums recap rows and matches RAB GRAND TOTAL (including chunking)", async () => {
+  const items = [
+    {
+      id: "t1",
+      description: "Item 1",
+      volume: 1,
+      unit: "m2",
+      unitPrice: 1000,
+      groupName: "G1",
+    },
+    {
+      id: "t2",
+      description: "Item 2",
+      volume: 2,
+      unit: "m2",
+      unitPrice: 500,
+      groupName: "G2",
+    },
+    {
+      id: "t3",
+      description: "Item 3",
+      volume: 3,
+      unit: "m2",
+      unitPrice: 200,
+      groupName: "G1",
+    },
+  ];
+  const wb = await buildRabWorkbook(recapBaseDetail(items));
+  const recapSheet = worksheetByName(wb, "Rekapitulasi");
+  const rabSheet = worksheetByName(wb, "RAB");
+  const recapRows = collectRecapFormulaRows(recapSheet);
+  assert.equal(recapRows.length, 3);
+
+  const recapGrandRow = findRowByLabel(recapSheet, "GRAND TOTAL");
+  assert.ok(recapGrandRow);
+  const recapGrand = recapSheet.getCell(`C${recapGrandRow}`).value;
+  assert.equal(typeof recapGrand, "object");
+  assert.equal(
+    recapGrand.formula,
+    `SUM(C${recapRows[0].rowNumber}:C${recapRows[recapRows.length - 1].rowNumber})`,
+  );
+  assert.equal(recapGrand.result ?? 0, 2600);
+
+  const rabGrandRow = findRowByLabel(rabSheet, "GRAND TOTAL");
+  assert.ok(rabGrandRow);
+  const rabGrand = rabSheet.getCell(`F${rabGrandRow}`).value;
+  assert.equal(rabGrand.result ?? 0, 2600);
+  assert.equal(recapGrand.result ?? 0, rabGrand.result ?? 0);
+
+  // More than 250 groups must chunk the GRAND TOTAL SUM arguments.
+  const manyItems = Array.from({ length: 260 }, (_, index) => ({
+    id: `chunk-${index}`,
+    description: `Pekerjaan ${index}`,
+    volume: 1,
+    unit: "m2",
+    unitPrice: 1000,
+    groupName: `Kelompok ${index}`,
+  }));
+  const bigWb = await buildRabWorkbook(recapBaseDetail(manyItems));
+  const bigRecap = worksheetByName(bigWb, "Rekapitulasi");
+  const bigGrand = bigRecap.getCell(`C${findRowByLabel(bigRecap, "GRAND TOTAL")}`).value;
+  assert.equal(typeof bigGrand, "object");
+  assert.ok(bigGrand.formula.includes("+"));
+  assert.equal(bigGrand.result ?? 0, 260000);
+  for (const call of bigGrand.formula.match(/SUM\([^)]*\)/g) ?? []) {
+    const range = /^SUM\(C(\d+):C(\d+)\)$/.exec(call);
+    assert.ok(range, `unexpected SUM call ${call}`);
+    assert.ok(Number(range[2]) - Number(range[1]) + 1 <= 250);
+  }
+});
+
+test("Batch 6A: flat, 0-item, and mixed grouped/ungrouped RAB produce valid matching Rekapitulasi totals", async () => {
+  const checkNoBrokenFormula = (worksheet) => {
+    worksheet.eachRow({ includeEmpty: false }, (row) => {
+      row.eachCell({ includeEmpty: false }, (cell) => {
+        const value = cell.value;
+        if (value && typeof value === "object" && typeof value.formula === "string") {
+          assert.ok(value.formula.length > 0);
+          assert.ok(!/undefined|NaN|#REF!/.test(value.formula));
+        }
+        if (typeof value === "string") {
+          assert.ok(!/undefined|NaN|#REF!/.test(value));
+        }
+      });
+    });
+  };
+
+  const compareWithRab = async (detail) => {
+    const wb = await buildRabWorkbook(detail);
+    const recapSheet = worksheetByName(wb, "Rekapitulasi");
+    const rabSheet = worksheetByName(wb, "RAB");
+    checkNoBrokenFormula(recapSheet);
+    checkNoBrokenFormula(rabSheet);
+
+    const recapGrandRow = findRowByLabel(recapSheet, "GRAND TOTAL");
+    assert.ok(recapGrandRow);
+    const recapGrand = recapSheet.getCell(`C${recapGrandRow}`).value;
+    const recapResult =
+      recapGrand && typeof recapGrand === "object" ? recapGrand.result ?? 0 : recapGrand;
+    const rabGrandRow = findRowByLabel(rabSheet, "GRAND TOTAL");
+    assert.ok(rabGrandRow);
+    const rabGrand = rabSheet.getCell(`F${rabGrandRow}`).value;
+    const rabResult =
+      rabGrand && typeof rabGrand === "object" ? rabGrand.result ?? 0 : rabGrand;
+    assert.equal(recapResult, rabResult);
+    return { recapSheet, rabSheet, recapRows: collectRecapFormulaRows(recapSheet), recapResult };
+  };
+
+  // Flat / ungrouped document (no hierarchy at all).
+  const flat = await compareWithRab(
+    recapBaseDetail([
+      { id: "f1", description: "Item 1", volume: 1, unit: "m2", unitPrice: 1200 },
+      { id: "f2", description: "Item 2", volume: 1, unit: "m2", unitPrice: 800 },
+    ]),
+  );
+  assert.equal(flat.recapResult, 2000);
+  assert.equal(flat.recapRows.length, 1);
+  assert.equal(flat.recapRows[0].label, "Tanpa kelompok");
+  assert.match(flat.recapRows[0].formula, /^'RAB'!F\d+$/);
+  assert.equal(flat.recapRows[0].result, 2000);
+
+  // 0-item document.
+  const empty = await compareWithRab(recapBaseDetail([]));
+  assert.equal(empty.recapResult, 0);
+  assert.equal(empty.recapRows.length, 0);
+  const emptyGrandRow = findRowByLabel(empty.recapSheet, "GRAND TOTAL");
+  const emptyGrand = empty.recapSheet.getCell(`C${emptyGrandRow}`).value;
+  assert.equal(typeof emptyGrand, "object");
+  assert.match(emptyGrand.formula, /^'RAB'!F\d+$/);
+  assert.equal(emptyGrand.result ?? 0, 0);
+
+  // Mixed named groups + ungrouped items (non-contiguous ungrouped rows).
+  const mixed = await compareWithRab(
+    recapBaseDetail([
+      {
+        id: "mx1",
+        description: "Grup 1",
+        volume: 1,
+        unit: "m2",
+        unitPrice: 1000,
+        groupName: "Kelompok 1",
+        sortOrder: 1,
+      },
+      {
+        id: "mx2",
+        description: "Tanpa grup 1",
+        volume: 1,
+        unit: "m2",
+        unitPrice: 250,
+        sortOrder: 2,
+      },
+      {
+        id: "mx3",
+        description: "Grup 2",
+        volume: 1,
+        unit: "m2",
+        unitPrice: 400,
+        groupName: "Kelompok 2",
+        sortOrder: 3,
+      },
+      {
+        id: "mx4",
+        description: "Tanpa grup 2",
+        volume: 1,
+        unit: "m2",
+        unitPrice: 50,
+        sortOrder: 4,
+      },
+    ]),
+  );
+  assert.equal(mixed.recapResult, 1700);
+  assert.deepEqual(
+    mixed.recapRows.map((row) => [row.label, row.result]),
+    [
+      ["Kelompok 1", 1000],
+      ["Kelompok 2", 400],
+      ["Tanpa kelompok", 300],
+    ],
+  );
+  const ungrouped = mixed.recapRows.find((row) => row.label === "Tanpa kelompok");
+  assert.ok(ungrouped);
+  assert.match(ungrouped.formula, /^SUM\('RAB'!F\d+/);
+  assert.ok(ungrouped.formula.includes("'RAB'!F"));
+});
+
+test("Batch 6A: formula injection payloads are sanitized on Rekapitulasi metadata and group labels", async () => {
+  const detail = recapBaseDetail(
+    [
+      {
+        id: "sec-r1",
+        description: "=1+1",
+        volume: 1,
+        unit: "@m2",
+        unitPrice: 1000,
+        groupName: "=GROUP",
+      },
+    ],
+    {
+      projectName: '=HYPERLINK("https://evil.example")',
+      number: "+RAB-001",
+      client: "-Klien Formula",
+      location: "@Lokasi Formula",
+    },
+  );
+  const profile = {
+    name: "=PT Evil",
+    address: "",
+    phone: "=SUM(1,2)",
+    email: "",
+    currency: "IDR",
+  };
+  const wb = await buildRabWorkbook(detail, profile);
+  const recapSheet = worksheetByName(wb, "Rekapitulasi");
+  const strings = [];
+  recapSheet.eachRow({ includeEmpty: false }, (row) => {
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      if (typeof cell.value === "string") strings.push(cell.value);
+    });
+  });
+
+  assert.ok(strings.includes("'=PT Evil"));
+  assert.ok(strings.includes("'=SUM(1,2)"));
+  assert.ok(strings.includes('\'=HYPERLINK("https://evil.example")'));
+  assert.ok(strings.includes("'+RAB-001"));
+  assert.ok(strings.includes("'-Klien Formula"));
+  assert.ok(strings.includes("'@Lokasi Formula"));
+  assert.ok(strings.includes("'=GROUP"));
+
+  for (const value of strings) {
+    assert.ok(
+      !/^[\s]*[=+\-@\t\r]/.test(value),
+      `unsanitized formula trigger on Rekapitulasi: ${JSON.stringify(value)}`,
+    );
+  }
 });

@@ -11,18 +11,39 @@ import {
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   Calculator,
   ChevronDown,
   ChevronRight,
+  FolderInput,
+  FolderPlus,
   Loader2,
+  MoreHorizontal,
+  Pencil,
   Plus,
   Trash2,
 } from "lucide-react";
 
+import {
+  CreateGroupDialog,
+  MoveItemToGroupDialog,
+  RenameGroupDialog,
+  buildMoveTargetOptions,
+  type CreateGroupDialogState,
+  type RenameGroupDialogState,
+} from "@/components/rab/editor/group-dialogs";
 import { NumberInput } from "@/components/rab/editor/number-input";
 import { SearchInput } from "@/components/shared/search-input";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -35,10 +56,12 @@ import { calculateItemAmount, RAB_UNITS } from "@/lib/rab-calc";
 import { formatVolumeForDisplay } from "@/lib/volume-format";
 import {
   buildDisplayRows,
+  type CreateGroupInput,
   type DisplayRow,
   type HeadingRow,
   type HierarchyContext,
   type ItemRow,
+  type RenameGroupTarget,
   type SubtotalRow,
 } from "@/lib/rab-hierarchy";
 import { filterDisplayRows } from "@/lib/rab-search";
@@ -185,6 +208,116 @@ function UnitSelect({
 }
 
 /**
+ * Menu aksi baris dengan pola lazy-mount, serupa `UnitSelect`.
+ *
+ * Saat diam hanya merender tombol `⋯` ringan; pohon `DropdownMenu` Base UI
+ * baru di-mount ketika pengguna membuka menu lalu langsung di-unmount saat
+ * tertutup. Dengan begitu tabel 500–1.000+ baris tetap ringan. Tombol memakai
+ * `tabIndex={-1}` agar navigasi Tab antar input tidak pernah terputus.
+ */
+function ItemRowMenu({
+  itemId,
+  description,
+  number,
+  canMoveUp,
+  canMoveDown,
+  onReorder,
+  onRequestMove,
+  onRemove,
+}: {
+  itemId: string;
+  description: string;
+  number: number;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onReorder?: (id: string, direction: "up" | "down") => void;
+  onRequestMove?: (id: string) => void;
+  onRemove: (id: string) => void;
+}) {
+  const [active, setActive] = useState(false);
+  const triggerClassName = cn(
+    "inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color,color] outline-none hover:bg-foreground/[0.05] hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-primary/40",
+    active
+      ? "opacity-100"
+      : "opacity-50 group-hover:opacity-100 group-focus-within:opacity-100",
+  );
+  const ariaLabel = `Aksi baris ${number}: ${description || "tanpa uraian"}`;
+
+  if (!active) {
+    return (
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onClick={() => setActive(true)}
+        className={triggerClassName}
+      >
+        <MoreHorizontal className="size-4" aria-hidden />
+      </button>
+    );
+  }
+
+  return (
+    <DropdownMenu
+      defaultOpen
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setActive(false);
+      }}
+    >
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={ariaLabel}
+            className={triggerClassName}
+          />
+        }
+      >
+        <MoreHorizontal className="size-4" aria-hidden />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48">
+        {onReorder ? (
+          <>
+            <DropdownMenuItem
+              disabled={!canMoveUp}
+              onClick={() => {
+                if (canMoveUp) onReorder(itemId, "up");
+              }}
+            >
+              <ArrowUp />
+              Naik
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!canMoveDown}
+              onClick={() => {
+                if (canMoveDown) onReorder(itemId, "down");
+              }}
+            >
+              <ArrowDown />
+              Turun
+            </DropdownMenuItem>
+          </>
+        ) : null}
+        {onRequestMove ? (
+          <DropdownMenuItem onClick={() => onRequestMove(itemId)}>
+            <FolderInput />
+            Pindah Kelompok…
+          </DropdownMenuItem>
+        ) : null}
+        {onReorder || onRequestMove ? <DropdownMenuSeparator /> : null}
+        <DropdownMenuItem variant="destructive" onClick={() => onRemove(itemId)}>
+          <Trash2 />
+          Hapus
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
  * Satu baris item yang bisa diedit.
  *
  * Di-memo agar mengetik pada satu baris tidak me-render ulang ratusan baris
@@ -198,14 +331,22 @@ function UnitSelect({
  */
 const ItemRowView = memo(function ItemRowView({
   row,
+  canMoveUp,
+  canMoveDown,
   onChangeItem,
   onRemoveItem,
+  onReorderItem,
+  onRequestMoveItem,
   onFocusItem,
   onBlurItem,
 }: {
   row: ItemRow;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
   onChangeItem: (id: string, patch: Partial<RabWorkItem>) => void;
   onRemoveItem: (id: string) => void;
+  onReorderItem?: (id: string, direction: "up" | "down") => void;
+  onRequestMoveItem?: (id: string) => void;
   /** Dipakai agar baris yang sedang diedit tetap tampil saat pencarian aktif. */
   onFocusItem: (id: string) => void;
   onBlurItem: (id: string) => void;
@@ -281,17 +422,17 @@ const ItemRowView = memo(function ItemRowView({
         {formatIDRMoney(amount)}
       </td>
 
-      <td className="px-3 py-1.5 text-right">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          tabIndex={-1}
-          onClick={() => onRemoveItem(item.id)}
-          aria-label={`Hapus baris ${number}: ${item.description || "tanpa uraian"}`}
-          className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
-        >
-          <Trash2 className="size-4" />
-        </Button>
+      <td className="px-2 py-1.5 text-right">
+        <ItemRowMenu
+          itemId={item.id}
+          description={item.description}
+          number={number}
+          canMoveUp={canMoveUp}
+          canMoveDown={canMoveDown}
+          onReorder={onReorderItem}
+          onRequestMove={onRequestMoveItem}
+          onRemove={onRemoveItem}
+        />
       </td>
     </tr>
   );
@@ -299,8 +440,12 @@ const ItemRowView = memo(function ItemRowView({
   (prev, next) =>
     prev.row.item === next.row.item &&
     prev.row.number === next.row.number &&
+    prev.canMoveUp === next.canMoveUp &&
+    prev.canMoveDown === next.canMoveDown &&
     prev.onChangeItem === next.onChangeItem &&
     prev.onRemoveItem === next.onRemoveItem &&
+    prev.onReorderItem === next.onReorderItem &&
+    prev.onRequestMoveItem === next.onRequestMoveItem &&
     prev.onFocusItem === next.onFocusItem &&
     prev.onBlurItem === next.onBlurItem,
 );
@@ -327,6 +472,8 @@ const HeadingRowView = memo(
     onAdd,
     adding,
     addDisabled,
+    onRequestRename,
+    onRequestAddChild,
   }: {
     row: HeadingRow;
     /** Ringkasan hanya untuk heading GROUP (depth 0). */
@@ -340,6 +487,10 @@ const HeadingRowView = memo(
     adding?: boolean;
     /** Tahan klik tambah ganda selama proses tambah lain berjalan. */
     addDisabled?: boolean;
+    /** Buka dialog ubah nama heading ini. */
+    onRequestRename?: (row: HeadingRow) => void;
+    /** Buka dialog tambah subkelompok/kelompok item di bawah heading ini. */
+    onRequestAddChild?: (row: HeadingRow) => void;
   }) {
     const isGroup = row.depth === 0;
 
@@ -395,6 +546,39 @@ const HeadingRowView = memo(
                 <Plus className="size-4" />
               )}
             </Button>
+            {onRequestRename || onRequestAddChild ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Aksi lainnya untuk ${row.label}`}
+                      title={`Aksi lainnya untuk ${row.label}`}
+                      className="text-muted-foreground hover:bg-primary-soft hover:text-primary"
+                    />
+                  }
+                >
+                  <MoreHorizontal className="size-4" aria-hidden />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  {onRequestRename ? (
+                    <DropdownMenuItem onClick={() => onRequestRename(row)}>
+                      <Pencil />
+                      Ubah nama
+                    </DropdownMenuItem>
+                  ) : null}
+                  {onRequestAddChild && row.depth < 2 ? (
+                    <DropdownMenuItem onClick={() => onRequestAddChild(row)}>
+                      <FolderPlus />
+                      {row.depth === 0
+                        ? "Tambah subkelompok"
+                        : "Tambah kelompok item"}
+                    </DropdownMenuItem>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
           </div>
         </td>
       </tr>
@@ -415,7 +599,9 @@ const HeadingRowView = memo(
     prev.onToggle === next.onToggle &&
     prev.onAdd === next.onAdd &&
     prev.adding === next.adding &&
-    prev.addDisabled === next.addDisabled,
+    prev.addDisabled === next.addDisabled &&
+    prev.onRequestRename === next.onRequestRename &&
+    prev.onRequestAddChild === next.onRequestAddChild,
 );
 
 const SUBTOTAL_STYLES: Record<0 | 1 | 2, string> = {
@@ -485,8 +671,14 @@ export function WorkItemsTable({
   onAddItem,
   onAddFromCatalog,
   onAddFromAhsp,
+  onCreateGroup,
+  onRenameGroup,
+  onMoveItemToGroup,
+  onReorderItem,
   autoFocusItemId,
   onAutoFocusHandled,
+  openCreateGroupOnMount,
+  onCreateGroupDialogClosed,
 }: {
   items: RabWorkItem[];
   /** Baris tampilan terkomputasi bersama agar tidak membangun hierarki ganda. */
@@ -500,13 +692,42 @@ export function WorkItemsTable({
   onAddFromCatalog?: () => void;
   /** Bila diisi, tampilkan tombol untuk menambah item dari AHSP. */
   onAddFromAhsp?: () => void;
+  /** Buat kelompok/subkelompok/kelompok item baru beserta item pertamanya. */
+  onCreateGroup?: (input: CreateGroupInput) => Promise<RabWorkItem | void>;
+  /** Ganti nama satu kemunculan heading kelompok. */
+  onRenameGroup?: (
+    target: RenameGroupTarget,
+    nextName: string,
+    anchorItemId?: string,
+  ) => Promise<void>;
+  /** Pindahkan satu item ke kelompok lain (atau keluar dari kelompok). */
+  onMoveItemToGroup?: (
+    itemId: string,
+    targetPath: HierarchyContext,
+  ) => Promise<void>;
+  /** Geser item satu langkah ke atas/bawah di dalam blok hierarkinya. */
+  onReorderItem?: (
+    itemId: string,
+    direction: "up" | "down",
+  ) => Promise<void>;
   /** Item yang baru dibuat saat tabel pertama kali tampil (mis. dari empty state). */
   autoFocusItemId?: string | null;
   onAutoFocusHandled?: () => void;
+  /** Buka dialog Tambah Kelompok saat tabel pertama kali di-mount. */
+  openCreateGroupOnMount?: boolean;
+  /** Dipanggil saat dialog Tambah Kelompok ditutup (batal maupun selesai). */
+  onCreateGroupDialogClosed?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
   const [addingTarget, setAddingTarget] = useState<string | null>(null);
+  const [createDialog, setCreateDialog] =
+    useState<CreateGroupDialogState | null>(() =>
+      openCreateGroupOnMount && onCreateGroup ? { mode: "group" } : null,
+    );
+  const [renameDialog, setRenameDialog] =
+    useState<RenameGroupDialogState | null>(null);
+  const [moveDialogItemId, setMoveDialogItemId] = useState<string | null>(null);
   const [collapseState, setCollapseState] = useState<CollapseState>({
     signature: "",
     collapsed: new Set<string>(),
@@ -572,6 +793,48 @@ export function WorkItemsTable({
   // Satu kondisi efektif: dipakai ikon/aria-expanded DAN penyaringan isi.
   const collapsedKeys = collapseView.collapsedKeys;
   const rows = collapseView.rows;
+
+  /**
+   * Batas blok item kontigu (O(n)) untuk mengaktifkan/menonaktifkan Naik dan
+   * Turun sesuai blok hierarkinya — sejalan dengan `planReorderItem`.
+   */
+  const reorderBounds = useMemo(() => {
+    const bounds = new Map<
+      string,
+      { canMoveUp: boolean; canMoveDown: boolean }
+    >();
+    let run: ItemRow[] = [];
+    const flush = () => {
+      for (let index = 0; index < run.length; index += 1) {
+        bounds.set(run[index].item.id, {
+          canMoveUp: index > 0,
+          canMoveDown: index < run.length - 1,
+        });
+      }
+      run = [];
+    };
+    for (const row of displayRows) {
+      if (row.kind === "item") {
+        run.push(row);
+      } else {
+        flush();
+      }
+    }
+    flush();
+    return bounds;
+  }, [displayRows]);
+
+  const moveDialogItem = useMemo(
+    () =>
+      moveDialogItemId
+        ? (items.find((entry) => entry.id === moveDialogItemId) ?? null)
+        : null,
+    [items, moveDialogItemId],
+  );
+  const moveTargetOptions = useMemo(
+    () => (moveDialogItemId ? buildMoveTargetOptions(displayRows) : []),
+    [displayRows, moveDialogItemId],
+  );
 
   const virtualized = rows.length > VIRTUALIZE_THRESHOLD;
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual manages its own mutable virtualizer instance
@@ -772,16 +1035,34 @@ export function WorkItemsTable({
     [onAddItem],
   );
 
-  const handleAddFromHeading = useCallback(
-    async (context: HierarchyContext, headingKey: string) => {
-      if (addingRef.current) return;
+  const expandGroupIds = useCallback(
+    (targetIds: string[]) => {
+      if (targetIds.length === 0) return;
+      const currentSignature = structureSignatureRef.current;
+      commitActiveInput();
+      setCollapseState((current) => {
+        if (current.signature !== currentSignature) return current;
+        let changed = false;
+        const next = new Set(current.collapsed);
+        for (const id of targetIds) {
+          if (next.delete(id)) changed = true;
+        }
+        if (!changed) return current;
+        return { signature: currentSignature, collapsed: next };
+      });
+    },
+    [commitActiveInput],
+  );
 
+  /**
+   * Buka GROUP utama yang menaungi heading (bila sedang terlipat) sebelum
+   * item atau subkelompok baru ditambahkan ke dalamnya.
+   */
+  const expandEnclosingGroup = useCallback(
+    (headingKey: string) => {
       const currentDisplayRows = displayRowsRef.current;
       const currentIdentityByKey = identityByKeyRef.current;
-      const currentSignature = structureSignatureRef.current;
 
-      // Cari identitas GROUP utama yang menaungi heading ini agar grup yang
-      // sedang terlipat otomatis terbuka sebelum item baru ditambahkan.
       let groupId = currentIdentityByKey.get(headingKey);
       if (!groupId) {
         const index = currentDisplayRows.findIndex(
@@ -797,21 +1078,131 @@ export function WorkItemsTable({
         }
       }
 
-      const rootGroupId = groupId;
-      if (rootGroupId) {
-        commitActiveInput();
-        setCollapseState((current) => {
-          if (current.signature !== currentSignature) return current;
-          if (!current.collapsed.has(rootGroupId)) return current;
-          const next = new Set(current.collapsed);
-          next.delete(rootGroupId);
-          return { signature: currentSignature, collapsed: next };
-        });
-      }
+      if (groupId) expandGroupIds([groupId]);
+    },
+    [expandGroupIds],
+  );
+
+  const handleAddFromHeading = useCallback(
+    async (context: HierarchyContext, headingKey: string) => {
+      if (addingRef.current) return;
+      expandEnclosingGroup(headingKey);
       await runAdd(`heading:${headingKey}`, context);
     },
-    [commitActiveInput, runAdd],
+    [expandEnclosingGroup, runAdd],
   );
+
+  const handleOpenCreateGroup = useCallback(() => {
+    setCreateDialog({ mode: "group" });
+  }, []);
+
+  const handleRequestRenameHeading = useCallback((row: HeadingRow) => {
+    setRenameDialog({
+      label: row.label,
+      level: row.level,
+      target: {
+        level: row.level,
+        groupName: row.context.groupName ?? null,
+        subgroupName: row.context.subgroupName ?? null,
+        itemGroupName: row.context.itemGroupName ?? null,
+      },
+      anchorItemId: row.context.anchorItemId ?? undefined,
+    });
+  }, []);
+
+  const handleRequestAddChildHeading = useCallback((row: HeadingRow) => {
+    if (row.depth === 0) {
+      setCreateDialog({
+        mode: "subgroup",
+        groupName: row.context.groupName ?? row.label,
+        subgroupName: null,
+        parentLabel: row.label,
+        anchorItemId: row.context.anchorItemId ?? undefined,
+        expandHeadingKey: row.key,
+      });
+      return;
+    }
+    if (row.depth === 1) {
+      setCreateDialog({
+        mode: "item_group",
+        groupName: row.context.groupName ?? null,
+        subgroupName: row.context.subgroupName ?? row.label,
+        parentLabel: row.label,
+        anchorItemId: row.context.anchorItemId ?? undefined,
+        expandHeadingKey: row.key,
+      });
+    }
+  }, []);
+
+  const handleRequestMoveItem = useCallback((itemId: string) => {
+    setMoveDialogItemId(itemId);
+  }, []);
+
+  const handleReorderItem = useCallback(
+    (id: string, direction: "up" | "down") => {
+      if (!onReorderItem) return;
+      void (async () => {
+        try {
+          await onReorderItem(id, direction);
+        } catch {
+          // Induk menampilkan toast kegagalan.
+        }
+      })();
+    },
+    [onReorderItem],
+  );
+
+  const handleCreateDialogOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) return;
+      setCreateDialog(null);
+      onCreateGroupDialogClosed?.();
+    },
+    [onCreateGroupDialogClosed],
+  );
+
+  async function submitCreateGroup(
+    input: CreateGroupInput,
+    state: CreateGroupDialogState,
+  ) {
+    if (!onCreateGroup) return;
+    if (queryRef.current) setQuery("");
+    if (state.expandHeadingKey) {
+      expandEnclosingGroup(state.expandHeadingKey);
+    } else {
+      // GROUP yang namanya sama dengan kelompok terakhir bisa bergabung ke
+      // blok yang sedang terlipat; buka blok itu agar item baru terlihat.
+      const groupLabel = input.groupName.trim();
+      const idsToExpand: string[] = [];
+      for (const row of displayRowsRef.current) {
+        if (
+          row.kind === "heading" &&
+          row.depth === 0 &&
+          row.label.trim() === groupLabel
+        ) {
+          const id = identityByKeyRef.current.get(row.key);
+          if (id) idsToExpand.push(id);
+        }
+      }
+      expandGroupIds(idsToExpand);
+    }
+    await onCreateGroup(input);
+  }
+
+  async function submitRenameGroup(nextName: string) {
+    if (!renameDialog || !onRenameGroup) return;
+    await onRenameGroup(
+      renameDialog.target,
+      nextName,
+      renameDialog.anchorItemId,
+    );
+  }
+
+  async function submitMoveItem(targetPath: HierarchyContext) {
+    if (!moveDialogItemId || !onMoveItemToGroup) return;
+    if (queryRef.current) setQuery("");
+    await onMoveItemToGroup(moveDialogItemId, targetPath);
+  }
 
   /**
    * Navigasi gaya spreadsheet:
@@ -937,6 +1328,12 @@ export function WorkItemsTable({
           onAdd={handleAddFromHeading}
           adding={addingTarget === `heading:${row.key}`}
           addDisabled={addingTarget !== null}
+          onRequestRename={
+            onRenameGroup ? handleRequestRenameHeading : undefined
+          }
+          onRequestAddChild={
+            onCreateGroup ? handleRequestAddChildHeading : undefined
+          }
         />
       );
     }
@@ -945,12 +1342,22 @@ export function WorkItemsTable({
       return <SubtotalRowView key={row.key} row={row} />;
     }
 
+    const bounds = reorderBounds.get(row.item.id);
+
     return (
       <ItemRowView
         key={row.key}
         row={row}
+        canMoveUp={bounds?.canMoveUp ?? false}
+        canMoveDown={bounds?.canMoveDown ?? false}
         onChangeItem={onChangeItem}
         onRemoveItem={onRemoveItem}
+        onReorderItem={onReorderItem ? handleReorderItem : undefined}
+        onRequestMoveItem={
+          onMoveItemToGroup && groupMeta.size > 0
+            ? handleRequestMoveItem
+            : undefined
+        }
         onFocusItem={handleFocusItem}
         onBlurItem={handleBlurItem}
       />
@@ -970,10 +1377,11 @@ export function WorkItemsTable({
       : 0;
 
   return (
-    <div
-      onKeyDownCapture={handleTableKeyDown}
-      className="overflow-hidden rounded-xl border border-border bg-surface shadow-card"
-    >
+    <>
+      <div
+        onKeyDownCapture={handleTableKeyDown}
+        className="overflow-hidden rounded-xl border border-border bg-surface shadow-card"
+      >
       <div className="border-b border-border bg-background/40 px-3 py-2.5">
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-1.5">
           <SearchInput
@@ -985,6 +1393,18 @@ export function WorkItemsTable({
           />
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            {onCreateGroup ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8"
+                onClick={handleOpenCreateGroup}
+              >
+                <FolderPlus />
+                Tambah Kelompok
+              </Button>
+            ) : null}
+
             <p className="text-xs text-muted-foreground tabular-nums" aria-live="polite">
               {isSearching
                 ? `${filtered.matchCount} dari ${filtered.totalItems} pekerjaan`
@@ -1071,14 +1491,20 @@ export function WorkItemsTable({
                   colSpan={7}
                   className="px-3 py-6 text-center text-[13px] text-muted-foreground"
                 >
-                  Tidak ada pekerjaan yang cocok dengan pencarian.
-                  <button
-                    type="button"
-                    onClick={clearSearch}
-                    className="ml-1 font-medium text-primary underline-offset-2 hover:underline"
-                  >
-                    Hapus pencarian
-                  </button>
+                  {isSearching ? (
+                    <>
+                      Tidak ada pekerjaan yang cocok dengan pencarian.
+                      <button
+                        type="button"
+                        onClick={clearSearch}
+                        className="ml-1 font-medium text-primary underline-offset-2 hover:underline"
+                      >
+                        Hapus pencarian
+                      </button>
+                    </>
+                  ) : (
+                    "Belum ada pekerjaan. Gunakan tombol di bawah untuk menambahkan pekerjaan."
+                  )}
                 </td>
               </tr>
             ) : virtualized ? (
@@ -1153,10 +1579,40 @@ export function WorkItemsTable({
             </Button>
           ) : null}
         </div>
-        <p className="text-xs text-muted-foreground tabular-nums">
-          {items.length} baris pekerjaan
-        </p>
+          <p className="text-xs text-muted-foreground tabular-nums">
+            {items.length} baris pekerjaan
+          </p>
+        </div>
       </div>
-    </div>
+
+      {createDialog ? (
+        <CreateGroupDialog
+          state={createDialog}
+          onOpenChange={handleCreateDialogOpenChange}
+          onSubmit={(input) => submitCreateGroup(input, createDialog)}
+        />
+      ) : null}
+
+      {renameDialog ? (
+        <RenameGroupDialog
+          state={renameDialog}
+          onOpenChange={(open) => {
+            if (!open) setRenameDialog(null);
+          }}
+          onSubmit={submitRenameGroup}
+        />
+      ) : null}
+
+      {moveDialogItem ? (
+        <MoveItemToGroupDialog
+          item={moveDialogItem}
+          options={moveTargetOptions}
+          onOpenChange={(open) => {
+            if (!open) setMoveDialogItemId(null);
+          }}
+          onSubmit={submitMoveItem}
+        />
+      ) : null}
+    </>
   );
 }

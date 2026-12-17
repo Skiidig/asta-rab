@@ -477,6 +477,563 @@ export function lastContext(items: RabWorkItem[]): HierarchyContext | undefined 
   };
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Batch 6A: perencanaan aksi kelompok & urutan (murni, tanpa I/O)            */
+/* -------------------------------------------------------------------------- */
+
+export type WorkItemStructurePatch = Partial<{
+  groupName: string | null;
+  subgroupName: string | null;
+  itemGroupName: string | null;
+  sortOrder: number | null;
+}>;
+
+export interface WorkItemStructureUpdate {
+  id: string;
+  patch: WorkItemStructurePatch;
+}
+
+function normalizePathLabels(input: {
+  groupName?: string | null;
+  subgroupName?: string | null;
+  itemGroupName?: string | null;
+}): {
+  groupName: string | null;
+  subgroupName: string | null;
+  itemGroupName: string | null;
+} {
+  const groupName = normalizeLabel(input.groupName);
+  let subgroupName = normalizeLabel(input.subgroupName);
+  let itemGroupName = normalizeLabel(input.itemGroupName);
+
+  if (!groupName) {
+    return { groupName: null, subgroupName: null, itemGroupName: null };
+  }
+
+  if (!subgroupName && itemGroupName) {
+    subgroupName = itemGroupName;
+    itemGroupName = null;
+  }
+
+  return { groupName, subgroupName, itemGroupName };
+}
+
+function normalizedEffectivePath(item: {
+  groupName?: string | null;
+  subgroupName?: string | null;
+  itemGroupName?: string | null;
+}): {
+  groupName: string | null;
+  subgroupName: string | null;
+  itemGroupName: string | null;
+} {
+  const path = effectiveHierarchyPath(item);
+  return {
+    groupName: normalizeLabel(path.groupName),
+    subgroupName: normalizeLabel(path.subgroupName),
+    itemGroupName: normalizeLabel(path.itemGroupName),
+  };
+}
+
+function hierarchyPathKey(path: {
+  groupName: string | null;
+  subgroupName: string | null;
+  itemGroupName: string | null;
+}): string {
+  return `${path.groupName ?? ""}\u0000${path.subgroupName ?? ""}\u0000${path.itemGroupName ?? ""}`;
+}
+
+function finiteSortOrder(item: RabWorkItem): number | null {
+  return typeof item.sortOrder === "number" && Number.isFinite(item.sortOrder)
+    ? item.sortOrder
+    : null;
+}
+
+export interface CreateGroupInput {
+  groupName: string;
+  subgroupName?: string | null;
+  itemGroupName?: string | null;
+  anchorItemId?: string;
+}
+
+export interface CreateGroupSortOrderUpdate {
+  id: string;
+  sortOrder: number;
+}
+
+export interface CreateGroupPlan {
+  groupName: string;
+  subgroupName: string | null;
+  itemGroupName: string | null;
+  sortOrder: number | null;
+  sortOrderUpdates: CreateGroupSortOrderUpdate[];
+}
+
+/**
+ * Rencanakan pembuatan kelompok baru beserta satu item pertamanya.
+ *
+ * - GROUP baru (tanpa SUBGROUP) selalu ditempatkan di akhir dokumen.
+ * - SUBGROUP/ITEM GROUP baru di dalam induk yang sudah ada disisipkan setelah
+ *   blok kontigu induk tersebut; `anchorItemId` mengunci kemunculan induk saat
+ *   label GROUP berulang.
+ * - Pada dokumen legacy (`sortOrder` null semua), sisipan di tengah dokumen
+ *   menginisialisasi nomor urut 1..n lewat `sortOrderUpdates`.
+ */
+export function planCreateGroupWithItem(
+  items: RabWorkItem[],
+  input: CreateGroupInput,
+): CreateGroupPlan {
+  const groupName = normalizeLabel(input.groupName);
+  if (!groupName) {
+    throw new Error("Nama kelompok wajib diisi.");
+  }
+
+  const target = normalizePathLabels({
+    groupName,
+    subgroupName: input.subgroupName,
+    itemGroupName: input.itemGroupName,
+  });
+  const targetGroupName = target.groupName as string;
+  const ordered = sortWorkItems(items);
+  const numericSorts = ordered
+    .map(finiteSortOrder)
+    .filter((value): value is number => value !== null);
+  const hasNumericSort = numericSorts.length > 0;
+
+  const planAtDocumentEnd = (): CreateGroupPlan => {
+    let sortOrder: number | null;
+    if (ordered.length === 0) {
+      sortOrder = 1;
+    } else if (!hasNumericSort) {
+      sortOrder = null;
+    } else {
+      sortOrder = Math.max(...numericSorts) + 1;
+    }
+    return {
+      groupName: targetGroupName,
+      subgroupName: target.subgroupName,
+      itemGroupName: target.itemGroupName,
+      sortOrder,
+      sortOrderUpdates: [],
+    };
+  };
+
+  // GROUP baru di tingkat paling atas: selalu di akhir dokumen.
+  if (!target.subgroupName) {
+    return planAtDocumentEnd();
+  }
+
+  // Menambah ITEM GROUP berarti induknya SUBGROUP; menambah SUBGROUP berarti
+  // induknya GROUP. Induk dicari sebagai blok kontigu di dokumen.
+  const parentSubgroup = target.itemGroupName ? target.subgroupName : null;
+  const matchesParent = (item: RabWorkItem): boolean => {
+    const path = normalizedEffectivePath(item);
+    if (path.groupName !== targetGroupName) return false;
+    if (parentSubgroup && path.subgroupName !== parentSubgroup) return false;
+    return true;
+  };
+
+  let blockStart = -1;
+  let blockEnd = -1;
+
+  if (input.anchorItemId) {
+    const anchorIndex = ordered.findIndex(
+      (item) => item.id === input.anchorItemId,
+    );
+    if (anchorIndex < 0 || !matchesParent(ordered[anchorIndex])) {
+      throw new Error(
+        "Kelompok tujuan tidak lagi tersedia. Pilih kelompok lain.",
+      );
+    }
+    blockStart = anchorIndex;
+    while (blockStart > 0 && matchesParent(ordered[blockStart - 1])) {
+      blockStart -= 1;
+    }
+    blockEnd = anchorIndex;
+    while (
+      blockEnd + 1 < ordered.length &&
+      matchesParent(ordered[blockEnd + 1])
+    ) {
+      blockEnd += 1;
+    }
+  } else {
+    let lastMatch = -1;
+    for (let index = ordered.length - 1; index >= 0; index -= 1) {
+      if (matchesParent(ordered[index])) {
+        lastMatch = index;
+        break;
+      }
+    }
+    if (lastMatch >= 0) {
+      blockStart = lastMatch;
+      while (blockStart > 0 && matchesParent(ordered[blockStart - 1])) {
+        blockStart -= 1;
+      }
+      blockEnd = lastMatch;
+      while (
+        blockEnd + 1 < ordered.length &&
+        matchesParent(ordered[blockEnd + 1])
+      ) {
+        blockEnd += 1;
+      }
+    }
+  }
+
+  if (blockEnd < 0) {
+    // Induk belum ada (mis. membuat GROUP + SUBGROUP sekaligus): buat blok baru
+    // di akhir dokumen.
+    return planAtDocumentEnd();
+  }
+
+  if (!hasNumericSort) {
+    if (blockEnd === ordered.length - 1) {
+      // Sudah di ujung dokumen: null tetap menempatkan item baru paling akhir.
+      return {
+        groupName: targetGroupName,
+        subgroupName: target.subgroupName,
+        itemGroupName: target.itemGroupName,
+        sortOrder: null,
+        sortOrderUpdates: [],
+      };
+    }
+
+    const targetRank = blockEnd + 2;
+    const sortOrderUpdates: CreateGroupSortOrderUpdate[] = ordered.map(
+      (item, index) => {
+        const position = index + 1;
+        return {
+          id: item.id,
+          sortOrder: position < targetRank ? position : position + 1,
+        };
+      },
+    );
+
+    return {
+      groupName: targetGroupName,
+      subgroupName: target.subgroupName,
+      itemGroupName: target.itemGroupName,
+      sortOrder: targetRank,
+      sortOrderUpdates,
+    };
+  }
+
+  const blockSorts = ordered
+    .slice(blockStart, blockEnd + 1)
+    .map(finiteSortOrder)
+    .filter((value): value is number => value !== null);
+  const maxScope =
+    blockSorts.length > 0
+      ? Math.max(...blockSorts)
+      : Math.max(...numericSorts);
+  const nextSort = numericSorts
+    .filter((value) => value > maxScope)
+    .sort((a, b) => a - b)[0];
+  const sortOrder =
+    nextSort === undefined || nextSort > maxScope + 1
+      ? maxScope + 1
+      : maxScope;
+
+  return {
+    groupName: targetGroupName,
+    subgroupName: target.subgroupName,
+    itemGroupName: target.itemGroupName,
+    sortOrder,
+    sortOrderUpdates: [],
+  };
+}
+
+export interface RenameGroupTarget {
+  level: HierarchyLevel;
+  groupName: string | null;
+  subgroupName?: string | null;
+  itemGroupName?: string | null;
+}
+
+export type RenameGroupUpdate = {
+  id: string;
+  patch: Partial<{
+    groupName: string | null;
+    subgroupName: string | null;
+    itemGroupName: string | null;
+  }>;
+};
+
+/**
+ * Rencanakan penggantian nama satu kemunculan heading (GROUP/SUBGROUP/ITEM
+ * GROUP). `anchorItemId` mengunci blok kontigu yang dituju sehingga label
+ * berulang di blok lain tidak ikut berubah.
+ */
+export function planRenameGroup(
+  items: RabWorkItem[],
+  target: RenameGroupTarget,
+  nextName: string,
+  anchorItemId?: string,
+): RenameGroupUpdate[] {
+  const trimmedNext = normalizeLabel(nextName);
+  if (!trimmedNext) {
+    throw new Error("Nama kelompok baru wajib diisi.");
+  }
+
+  const targetGroup = normalizeLabel(target.groupName);
+  const targetSubgroup = normalizeLabel(target.subgroupName);
+  const targetItemGroup = normalizeLabel(target.itemGroupName);
+  const currentName =
+    target.level === "group"
+      ? targetGroup
+      : target.level === "subgroup"
+        ? targetSubgroup
+        : targetItemGroup;
+
+  if (!currentName) {
+    throw new Error("Kelompok yang akan diubah tidak ditemukan.");
+  }
+  if (trimmedNext === currentName) return [];
+
+  const ordered = sortWorkItems(items);
+  const matches = (item: RabWorkItem): boolean => {
+    const path = normalizedEffectivePath(item);
+    if (path.groupName !== targetGroup) return false;
+    if (target.level === "group") return true;
+    if (path.subgroupName !== targetSubgroup) return false;
+    if (target.level === "subgroup") return true;
+    return path.itemGroupName === targetItemGroup;
+  };
+
+  let start = -1;
+  let end = -1;
+
+  if (anchorItemId) {
+    const anchorIndex = ordered.findIndex((item) => item.id === anchorItemId);
+    if (anchorIndex < 0 || !matches(ordered[anchorIndex])) {
+      throw new Error("Kelompok yang akan diubah tidak ditemukan.");
+    }
+    start = anchorIndex;
+    while (start > 0 && matches(ordered[start - 1])) start -= 1;
+    end = anchorIndex;
+    while (end + 1 < ordered.length && matches(ordered[end + 1])) end += 1;
+  } else {
+    let firstMatch = -1;
+    for (let index = 0; index < ordered.length; index += 1) {
+      if (matches(ordered[index])) {
+        firstMatch = index;
+        break;
+      }
+    }
+    if (firstMatch < 0) return [];
+    start = firstMatch;
+    while (start > 0 && matches(ordered[start - 1])) start -= 1;
+    end = firstMatch;
+    while (end + 1 < ordered.length && matches(ordered[end + 1])) end += 1;
+  }
+
+  const updates: RenameGroupUpdate[] = [];
+  for (let index = start; index <= end; index += 1) {
+    const item = ordered[index];
+    if (target.level === "group") {
+      updates.push({ id: item.id, patch: { groupName: trimmedNext } });
+      continue;
+    }
+
+    const rawSubgroup = normalizeLabel(item.subgroupName);
+
+    if (target.level === "subgroup") {
+      if (rawSubgroup) {
+        updates.push({ id: item.id, patch: { subgroupName: trimmedNext } });
+      } else {
+        // Item promosi: SUBGROUP efektif berasal dari kolom item_group_name.
+        updates.push({ id: item.id, patch: { itemGroupName: trimmedNext } });
+      }
+      continue;
+    }
+
+    updates.push({ id: item.id, patch: { itemGroupName: trimmedNext } });
+  }
+
+  return updates;
+}
+
+/**
+ * Rencanakan pemindahan satu item ke jalur hierarki lain (termasuk ungrouped).
+ * Item ditempatkan di akhir blok kontigu tujuan, lalu seluruh item diberi
+ * `sortOrder` berurutan 1..n agar urutan deterministik dan tidak pernah
+ * bertabrakan — termasuk pada dokumen legacy tanpa `sortOrder`.
+ */
+export function planMoveItemToGroup(
+  items: RabWorkItem[],
+  itemId: string,
+  targetPath: HierarchyContext,
+): WorkItemStructureUpdate[] {
+  const ordered = sortWorkItems(items);
+  const sourceItem = ordered.find((item) => item.id === itemId);
+  if (!sourceItem) return [];
+
+  const target = normalizePathLabels({
+    groupName: targetPath.groupName,
+    subgroupName: targetPath.subgroupName,
+    itemGroupName: targetPath.itemGroupName,
+  });
+  const sourcePath = normalizedEffectivePath(sourceItem);
+  const remaining = ordered.filter((item) => item.id !== itemId);
+
+  const isUngrouped = (path: {
+    groupName: string | null;
+    subgroupName: string | null;
+    itemGroupName: string | null;
+  }) => !path.groupName && !path.subgroupName && !path.itemGroupName;
+
+  const matchesScope = (item: RabWorkItem): boolean => {
+    const path = normalizedEffectivePath(item);
+    if (!target.groupName) return isUngrouped(path);
+    if (path.groupName !== target.groupName) return false;
+    if (target.subgroupName && path.subgroupName !== target.subgroupName) {
+      return false;
+    }
+    if (target.itemGroupName && path.itemGroupName !== target.itemGroupName) {
+      return false;
+    }
+    return true;
+  };
+
+  let insertIndex = remaining.length;
+
+  if (targetPath.anchorItemId) {
+    const anchorIndex = remaining.findIndex(
+      (item) => item.id === targetPath.anchorItemId,
+    );
+    if (anchorIndex < 0 || !matchesScope(remaining[anchorIndex])) {
+      throw new Error(
+        "Kelompok tujuan tidak lagi tersedia. Pilih kelompok lain.",
+      );
+    }
+    let blockEnd = anchorIndex;
+    while (
+      blockEnd + 1 < remaining.length &&
+      matchesScope(remaining[blockEnd + 1])
+    ) {
+      blockEnd += 1;
+    }
+    insertIndex = blockEnd + 1;
+  } else {
+    let lastMatch = -1;
+    for (let index = remaining.length - 1; index >= 0; index -= 1) {
+      if (matchesScope(remaining[index])) {
+        lastMatch = index;
+        break;
+      }
+    }
+    if (lastMatch >= 0) {
+      insertIndex = lastMatch + 1;
+    }
+  }
+
+  const desired = [
+    ...remaining.slice(0, insertIndex),
+    sourceItem,
+    ...remaining.slice(insertIndex),
+  ];
+
+  const sameLabels =
+    sourcePath.groupName === target.groupName &&
+    sourcePath.subgroupName === target.subgroupName &&
+    sourcePath.itemGroupName === target.itemGroupName;
+  const sameOrder = desired.every(
+    (item, index) => item.id === ordered[index]?.id,
+  );
+
+  if (sameLabels && sameOrder) return [];
+
+  const updates: WorkItemStructureUpdate[] = [];
+  desired.forEach((item, index) => {
+    const sortOrder = index + 1;
+    const currentSort = finiteSortOrder(item);
+    if (item.id === sourceItem.id) {
+      const patch: WorkItemStructurePatch = {
+        groupName: target.groupName,
+        subgroupName: target.subgroupName,
+        itemGroupName: target.itemGroupName,
+      };
+      if (currentSort !== sortOrder) patch.sortOrder = sortOrder;
+      updates.push({ id: item.id, patch });
+    } else if (currentSort !== sortOrder) {
+      updates.push({ id: item.id, patch: { sortOrder } });
+    }
+  });
+
+  return updates;
+}
+
+export interface ReorderItemUpdate {
+  id: string;
+  sortOrder: number;
+}
+
+/**
+ * Rencanakan pemindahan satu item satu langkah ke atas/bawah di dalam blok
+ * hierarki kontigu yang sama. Untuk dokumen non-legacy hanya dua item bertukar
+ * `sortOrder`; dokumen legacy/duplikat diinisialisasi berurutan 1..n.
+ */
+export function planReorderItem(
+  items: RabWorkItem[],
+  itemId: string,
+  direction: "up" | "down",
+): ReorderItemUpdate[] {
+  const ordered = sortWorkItems(items);
+  const index = ordered.findIndex((item) => item.id === itemId);
+  if (index < 0) return [];
+
+  const current = ordered[index];
+  const currentKey = hierarchyPathKey(normalizedEffectivePath(current));
+
+  let blockStart = index;
+  while (
+    blockStart > 0 &&
+    hierarchyPathKey(normalizedEffectivePath(ordered[blockStart - 1])) ===
+      currentKey
+  ) {
+    blockStart -= 1;
+  }
+  let blockEnd = index;
+  while (
+    blockEnd + 1 < ordered.length &&
+    hierarchyPathKey(normalizedEffectivePath(ordered[blockEnd + 1])) ===
+      currentKey
+  ) {
+    blockEnd += 1;
+  }
+
+  const neighborIndex = direction === "up" ? index - 1 : index + 1;
+  if (neighborIndex < blockStart || neighborIndex > blockEnd) return [];
+
+  const neighbor = ordered[neighborIndex];
+  const isLegacyDocument = ordered.some(
+    (item) => finiteSortOrder(item) === null,
+  );
+  const duplicateNeighborSort =
+    finiteSortOrder(current) !== null &&
+    finiteSortOrder(current) === finiteSortOrder(neighbor);
+
+  if (isLegacyDocument || duplicateNeighborSort) {
+    const nextOrder = ordered.slice();
+    nextOrder[index] = neighbor;
+    nextOrder[neighborIndex] = current;
+    const updates: ReorderItemUpdate[] = [];
+    nextOrder.forEach((item, position) => {
+      const sortOrder = position + 1;
+      if (finiteSortOrder(item) !== sortOrder) {
+        updates.push({ id: item.id, sortOrder });
+      }
+    });
+    return updates;
+  }
+
+  const currentSort = finiteSortOrder(current) as number;
+  const neighborSort = finiteSortOrder(neighbor) as number;
+  return [
+    { id: current.id, sortOrder: neighborSort },
+    { id: neighbor.id, sortOrder: currentSort },
+  ].sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
 export interface GroupSummaryRow {
   /** Kunci stabil untuk React (per heading GROUP, termasuk yang berlabel sama). */
   key: string;

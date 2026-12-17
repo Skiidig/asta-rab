@@ -2,7 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { BookOpen, Calculator, ClipboardList, Loader2, Plus } from "lucide-react";
+import {
+  BookOpen,
+  Calculator,
+  ClipboardList,
+  FolderPlus,
+  Loader2,
+  Plus,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { useSetHeaderOverride } from "@/components/layout/header-override";
@@ -28,7 +35,9 @@ import {
   buildAddItemPlacement,
   buildDisplayRows,
   buildGroupPlacementOptions,
+  type CreateGroupInput,
   type HierarchyContext,
+  type RenameGroupTarget,
 } from "@/lib/rab-hierarchy";
 import type { WorkItemPreset } from "@/lib/supabase/data";
 import type { AhspAnalysisDetail, CatalogItem, RabWorkItem } from "@/types";
@@ -52,6 +61,10 @@ export function RabEditor({ documentId }: { documentId: string }) {
     addWorkItem,
     updateWorkItem,
     removeWorkItem,
+    createGroupWithItem,
+    renameGroup,
+    moveItemToGroup,
+    reorderItem,
   } = useData();
   const [pendingDelete, setPendingDelete] = useState<RabWorkItem | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -59,9 +72,18 @@ export function RabEditor({ documentId }: { documentId: string }) {
   const [duplicateOpen, setDuplicateOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [addingManual, setAddingManual] = useState(false);
+  const [creatingGroupFromEmpty, setCreatingGroupFromEmpty] = useState(false);
   const [pendingFocusItemId, setPendingFocusItemId] = useState<string | null>(null);
   const addingRef = useRef(false);
   const handleAutoFocusHandled = useCallback(() => setPendingFocusItemId(null), []);
+  const handleCreateGroupDialogClosed = useCallback(
+    () => setCreatingGroupFromEmpty(false),
+    [],
+  );
+  const handleOpenCreateGroupFromEmpty = useCallback(
+    () => setCreatingGroupFromEmpty(true),
+    [],
+  );
   const router = useRouter();
   // Perubahan judul terakhir; ditunggu sebelum dialog duplikasi dibuka agar
   // judul salinan berasal dari judul sumber yang sudah tersimpan.
@@ -152,6 +174,70 @@ export function RabEditor({ documentId }: { documentId: string }) {
       }
     },
     [addWhileIdle],
+  );
+
+  /**
+   * Tambah kelompok/subkelompok/kelompok item baru beserta item pertamanya.
+   * Item baru langsung di-scroll dan difokuskan agar uraiannya bisa diisi.
+   */
+  const handleCreateGroup = useCallback(
+    async (input: CreateGroupInput) => {
+      const created = await createGroupWithItem(documentId, input);
+      if (created) setPendingFocusItemId(created.id);
+      const label =
+        [input.groupName, input.subgroupName, input.itemGroupName]
+          .map((part) => part?.trim())
+          .filter((part): part is string => Boolean(part))
+          .join(" / ") || input.groupName.trim();
+      toast.success("Kelompok ditambahkan", { description: label });
+      return created;
+    },
+    [createGroupWithItem, documentId],
+  );
+
+  const handleRenameGroup = useCallback(
+    async (
+      target: RenameGroupTarget,
+      nextName: string,
+      anchorItemId?: string,
+    ) => {
+      await renameGroup(documentId, target, nextName, anchorItemId);
+      toast.success("Nama kelompok diperbarui", { description: nextName });
+    },
+    [renameGroup, documentId],
+  );
+
+  const handleMoveItemToGroup = useCallback(
+    async (itemId: string, targetPath: HierarchyContext) => {
+      const item = itemsRef.current.find((entry) => entry.id === itemId);
+      await moveItemToGroup(documentId, itemId, targetPath);
+      const targetLabel =
+        [
+          targetPath.groupName,
+          targetPath.subgroupName,
+          targetPath.itemGroupName,
+        ]
+          .map((part) => part?.trim())
+          .filter((part): part is string => Boolean(part))
+          .join(" / ") || "Tanpa kelompok";
+      toast.success("Pekerjaan dipindahkan", {
+        description: `${item?.description.trim() || "Baris tanpa uraian"} → ${targetLabel}`,
+      });
+    },
+    [moveItemToGroup, documentId],
+  );
+
+  const handleReorderItem = useCallback(
+    async (itemId: string, direction: "up" | "down") => {
+      try {
+        await reorderItem(documentId, itemId, direction);
+      } catch (caught) {
+        toast.error("Gagal mengubah urutan pekerjaan", {
+          description: toErrorMessage(caught),
+        });
+      }
+    },
+    [reorderItem, documentId],
   );
 
   async function handleAddFromEmpty() {
@@ -303,7 +389,7 @@ export function RabEditor({ documentId }: { documentId: string }) {
           />
         ) : !itemsReady ? (
           <ItemsLoading />
-        ) : items.length === 0 ? (
+        ) : items.length === 0 && !creatingGroupFromEmpty ? (
           <div className="rounded-xl border border-border bg-surface shadow-card">
             <EmptyState
               icon={ClipboardList}
@@ -333,6 +419,13 @@ export function RabEditor({ documentId }: { documentId: string }) {
                     <Calculator />
                     Pilih dari AHSP
                   </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={handleOpenCreateGroupFromEmpty}
+                  >
+                    <FolderPlus />
+                    Tambah Kelompok
+                  </Button>
                 </>
               }
             />
@@ -347,8 +440,14 @@ export function RabEditor({ documentId }: { documentId: string }) {
             onAddItem={handleAddItem}
             onAddFromCatalog={handleOpenCatalogPicker}
             onAddFromAhsp={handleOpenAhspPicker}
+            onCreateGroup={handleCreateGroup}
+            onRenameGroup={handleRenameGroup}
+            onMoveItemToGroup={handleMoveItemToGroup}
+            onReorderItem={handleReorderItem}
             autoFocusItemId={pendingFocusItemId}
             onAutoFocusHandled={handleAutoFocusHandled}
+            openCreateGroupOnMount={creatingGroupFromEmpty}
+            onCreateGroupDialogClosed={handleCreateGroupDialogClosed}
           />
         )}
       </section>

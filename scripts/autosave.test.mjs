@@ -262,6 +262,7 @@ function providerFixture(updateDocumentRecord, overrides = {}) {
       fetchDocumentItems: async () => undefined,
       recomputeWorkspace: (state) => state,
       updateDocumentRecord,
+      updateWorkItemsStructureRecord: async () => {},
       countDocumentItems: async () => 1,
       createDocumentRecord: async (input) => {
         copies.push(input);
@@ -1714,4 +1715,264 @@ test("H9 split SaveState: save phase transitions do not recreate DataProvider co
 
   unsubscribe();
   assert.deepEqual(observedPhases, ["pending", "saving", "error", "saving", "saved"]);
+});
+
+test("Batch 6A: createGroupWithItem lazily loads, reindexes legacy sortOrder batch, and creates the first item", async () => {
+  const legacyItems = [
+    { ...item, id: "leg-a", groupName: "G" },
+    { ...item, id: "leg-b", groupName: "G" },
+    { ...item, id: "leg-c", groupName: "H" },
+  ];
+  const order = [];
+  const structureWrites = [];
+  const presets = [];
+  const fetchCalls = [];
+  const { render } = providerFixture(undefined, {
+    fetchWorkspace: async () => ({ ...workspaceFixture(), items: {} }),
+    fetchDocumentItems: async (rabId) => {
+      fetchCalls.push(rabId);
+      return legacyItems;
+    },
+    updateWorkItemsStructureRecord: async (updates) => {
+      order.push("structure");
+      structureWrites.push(updates);
+    },
+    createWorkItemRecord: async (rabId, preset) => {
+      order.push("create");
+      presets.push({ rabId, preset });
+      return { ...item, ...preset };
+    },
+  });
+  await render().refresh();
+  assert.equal(render().getDocumentItemsStatus(documentId), "idle");
+
+  const created = await render().createGroupWithItem(documentId, {
+    groupName: "G",
+    subgroupName: "S2",
+    anchorItemId: "leg-a",
+  });
+
+  assert.deepEqual(fetchCalls, [documentId]);
+  assert.deepEqual(order, ["structure", "create"]);
+  assert.deepEqual(structureWrites, [[
+    { id: "leg-a", patch: { sortOrder: 1 } },
+    { id: "leg-b", patch: { sortOrder: 2 } },
+    { id: "leg-c", patch: { sortOrder: 4 } },
+  ]]);
+  assert.equal(presets.length, 1);
+  assert.equal(presets[0].rabId, documentId);
+  assert.deepEqual(
+    {
+      groupName: presets[0].preset.groupName,
+      subgroupName: presets[0].preset.subgroupName,
+      itemGroupName: presets[0].preset.itemGroupName,
+      sortOrder: presets[0].preset.sortOrder,
+    },
+    { groupName: "G", subgroupName: "S2", itemGroupName: null, sortOrder: 3 },
+  );
+  assert.ok(presets[0].preset.id);
+  assert.equal(created.id, presets[0].preset.id);
+  assert.equal(render().getDocumentItemsStatus(documentId), "ready");
+  const latest = render();
+  assert.deepEqual(
+    [...latest.getDocumentDetail(documentId).items]
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((entry) => entry.id),
+    ["leg-a", "leg-b", created.id, "leg-c"],
+  );
+  assert.equal(latest.getDocumentSaveState(documentId).phase, "saved");
+});
+
+test("Batch 6A: renameGroup lazily loads, flushes pending item edits before structural writes, and keeps cache/save state", async () => {
+  const grouped = [
+    { ...item, id: "a", groupName: "G", sortOrder: 1 },
+    { ...item, id: "h", groupName: "H", sortOrder: 2 },
+    { ...item, id: "c", groupName: "G", sortOrder: 3 },
+    { ...item, id: "d", groupName: "G", sortOrder: 4 },
+  ];
+  const fetchCalls = [];
+  const structureWrites = [];
+  const itemWrites = [];
+  const itemWrite = deferred();
+  const { render } = providerFixture(undefined, {
+    fetchWorkspace: async () => ({ ...workspaceFixture(), items: {} }),
+    fetchDocumentItems: async (rabId) => {
+      fetchCalls.push(rabId);
+      return grouped;
+    },
+    updateWorkItemRecord: (id, patch) => {
+      itemWrites.push({ id, patch });
+      return itemWrite.promise;
+    },
+    updateWorkItemsStructureRecord: async (updates) => {
+      structureWrites.push(updates);
+    },
+  });
+  await render().refresh();
+
+  // Aksi pertama memuat item secara malas lalu mengganti nama blok GROUP kedua (c,d).
+  await render().renameGroup(
+    documentId,
+    { level: "group", groupName: "G" },
+    "G2",
+    "c",
+  );
+  assert.deepEqual(fetchCalls, [documentId]);
+  assert.deepEqual(structureWrites, [[
+    { id: "c", patch: { groupName: "G2" } },
+    { id: "d", patch: { groupName: "G2" } },
+  ]]);
+  assert.equal(render().getDocumentItemsStatus(documentId), "ready");
+
+  // Ada edit tertunda: rename baru menunggu flush tulis item dulu.
+  render().updateWorkItem(documentId, "a", { description: "Edited" });
+  assert.equal(render().getDocumentSaveState(documentId).phase, "pending");
+  const renaming = render().renameGroup(
+    documentId,
+    { level: "group", groupName: "G" },
+    "G Baru",
+    "a",
+  );
+  await settledTurn();
+  assert.deepEqual(itemWrites, [
+    { id: "a", patch: { description: "Edited" } },
+  ]);
+  assert.equal(structureWrites.length, 1);
+  assert.equal(render().getDocumentSaveState(documentId).phase, "saving");
+
+  itemWrite.resolve({ ...grouped[0], description: "Edited" });
+  await renaming;
+  assert.deepEqual(structureWrites[1], [
+    { id: "a", patch: { groupName: "G Baru" } },
+  ]);
+  assert.deepEqual(fetchCalls, [documentId]);
+  const latest = render();
+  assert.equal(latest.getDocumentSaveState(documentId).phase, "saved");
+  const renamed = latest
+    .getDocumentDetail(documentId)
+    .items.find((entry) => entry.id === "a");
+  assert.equal(renamed.groupName, "G Baru");
+  assert.equal(renamed.description, "Edited");
+});
+
+test("Batch 6A: moveItemToGroup moves item across groups and clears labels when moved to ungrouped", async () => {
+  const initialItems = [
+    { ...item, id: "a", groupName: "G", sortOrder: 1 },
+    { ...item, id: "b", groupName: "G", sortOrder: 2 },
+    { ...item, id: "c", groupName: "H", sortOrder: 3 },
+    { ...item, id: "d", groupName: "H", sortOrder: 4 },
+  ];
+  const structureWrites = [];
+  const { render } = providerFixture(undefined, {
+    fetchWorkspace: async () => ({
+      ...workspaceFixture(),
+      items: { [documentId]: initialItems },
+    }),
+    updateWorkItemsStructureRecord: async (updates) => {
+      structureWrites.push(updates);
+    },
+  });
+  await render().refresh();
+  const data = render();
+
+  await data.moveItemToGroup(documentId, "c", { groupName: "G" });
+  assert.deepEqual(structureWrites[0], [
+    {
+      id: "c",
+      patch: { groupName: "G", subgroupName: null, itemGroupName: null },
+    },
+  ]);
+  let latest = render();
+  let items = latest.getDocumentDetail(documentId).items;
+  const movedToG = items.find((entry) => entry.id === "c");
+  assert.equal(movedToG.groupName, "G");
+  assert.equal("subgroupName" in movedToG, false);
+  assert.deepEqual(
+    [...items].sort((a, b) => a.sortOrder - b.sortOrder).map((entry) => entry.id),
+    ["a", "b", "c", "d"],
+  );
+
+  await latest.moveItemToGroup(documentId, "a", {
+    groupName: null,
+    subgroupName: null,
+    itemGroupName: null,
+  });
+  assert.deepEqual(structureWrites[1], [
+    { id: "b", patch: { sortOrder: 1 } },
+    { id: "c", patch: { sortOrder: 2 } },
+    { id: "d", patch: { sortOrder: 3 } },
+    {
+      id: "a",
+      patch: {
+        groupName: null,
+        subgroupName: null,
+        itemGroupName: null,
+        sortOrder: 4,
+      },
+    },
+  ]);
+  latest = render();
+  items = latest.getDocumentDetail(documentId).items;
+  const ungrouped = items.find((entry) => entry.id === "a");
+  assert.equal("groupName" in ungrouped, false);
+  assert.equal("subgroupName" in ungrouped, false);
+  assert.equal("itemGroupName" in ungrouped, false);
+  assert.deepEqual(
+    [...items].sort((a, b) => a.sortOrder - b.sortOrder).map((entry) => entry.id),
+    ["b", "c", "d", "a"],
+  );
+});
+
+test("Batch 6A: reorderItem initializes legacy sortOrder batch, swaps numeric neighbors, and preserves lazy cache/save state", async () => {
+  const legacyItems = [
+    { ...item, id: "a", groupName: "G" },
+    { ...item, id: "b", groupName: "G" },
+    { ...item, id: "c", groupName: "G" },
+  ];
+  const fetchCalls = [];
+  const structureWrites = [];
+  const { render } = providerFixture(undefined, {
+    fetchWorkspace: async () => ({ ...workspaceFixture(), items: {} }),
+    fetchDocumentItems: async (rabId) => {
+      fetchCalls.push(rabId);
+      return legacyItems;
+    },
+    updateWorkItemsStructureRecord: async (updates) => {
+      structureWrites.push(updates);
+    },
+  });
+  await render().refresh();
+
+  await render().reorderItem(documentId, "b", "up");
+  assert.deepEqual(fetchCalls, [documentId]);
+  assert.deepEqual(structureWrites[0], [
+    { id: "b", patch: { sortOrder: 1 } },
+    { id: "a", patch: { sortOrder: 2 } },
+    { id: "c", patch: { sortOrder: 3 } },
+  ]);
+  let latest = render();
+  assert.equal(latest.getDocumentItemsStatus(documentId), "ready");
+  assert.deepEqual(
+    [...latest.getDocumentDetail(documentId).items]
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((entry) => entry.id),
+    ["b", "a", "c"],
+  );
+  assert.equal(latest.getDocumentSaveState(documentId).phase, "saved");
+
+  // Dokumen kini bernomor urut; swap berikut hanya mengirim dua item.
+  await latest.reorderItem(documentId, "a", "up");
+  assert.deepEqual(structureWrites[1], [
+    { id: "a", patch: { sortOrder: 1 } },
+    { id: "b", patch: { sortOrder: 2 } },
+  ]);
+  latest = render();
+  assert.deepEqual(fetchCalls, [documentId]);
+  assert.deepEqual(
+    [...latest.getDocumentDetail(documentId).items]
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((entry) => entry.id),
+    ["a", "b", "c"],
+  );
+  assert.equal(latest.getDocumentSaveState(documentId).phase, "saved");
 });

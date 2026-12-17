@@ -17,7 +17,7 @@ import {
   type CompanyProfile,
 } from "./profile";
 import { calculateItemAmount, calculateRabTotal, sanitizeNumber } from "./rab-calc";
-import { buildDisplayRows, hierarchyIndent } from "./rab-hierarchy";
+import { buildDisplayRows, hierarchyIndent, summarizeGroups } from "./rab-hierarchy";
 import { formatVolumeForDisplay } from "./volume-format";
 import { formatDate } from "./format";
 import { slugifyFileName } from "./supabase/shared";
@@ -70,6 +70,17 @@ function formatRupiah(value: number): string {
   return formatted.endsWith(",00") ? formatted.slice(0, -3) : formatted;
 }
 
+const percentFormatter = new Intl.NumberFormat("id-ID", {
+  maximumFractionDigits: 1,
+});
+
+function formatRecapPercent(value: number, total: number): string {
+  const safeTotal = sanitizeNumber(total);
+  if (safeTotal <= 0) return "0%";
+  const percentage = (sanitizeNumber(value) / safeTotal) * 100;
+  return `${percentFormatter.format(Math.round(percentage * 10) / 10)}%`;
+}
+
 /**
  * Batas panjang teks di dokumen.
  *
@@ -107,12 +118,48 @@ export interface RabPdfRow {
   indent: number;
 }
 
+export interface RabPdfRecapRow {
+  key: string;
+  label: string;
+  itemCount: number;
+  amount: number;
+  /** Persentase terhadap total RAB (0 bila total 0). */
+  percent: number;
+}
+
+export interface RabPdfRecap {
+  rows: RabPdfRecapRow[];
+  itemCount: number;
+  total: number;
+}
+
 export interface RabPdfData {
   rows: RabPdfRow[];
   itemCount: number;
   total: number;
   /** Subtotal per GROUP, dipakai ringkasan & pengujian. */
   groupTotals: { label: string; amount: number }[];
+  /** Rekap per kelompok utama untuk blok Rekapitulasi per Kelompok. */
+  recap: RabPdfRecap;
+}
+
+/**
+ * Rekap per kelompok utama memakai `summarizeGroups` — sumber yang sama dengan
+ * panel ringkasan aplikasi — sehingga label, jumlah item, dan nilainya konsisten.
+ */
+export function buildRabPdfRecapData(detail: RabDocumentDetail): RabPdfRecap {
+  const summary = summarizeGroups(detail.items);
+  return {
+    rows: summary.rows.map((row) => ({
+      key: row.key,
+      label: clampText(row.label, MAX_HEADER_TEXT),
+      itemCount: row.itemCount,
+      amount: row.amount,
+      percent: summary.total > 0 ? (row.amount / summary.total) * 100 : 0,
+    })),
+    itemCount: summary.itemCount,
+    total: summary.total,
+  };
 }
 
 /**
@@ -180,6 +227,7 @@ export function buildRabPdfData(detail: RabDocumentDetail): RabPdfData {
     itemCount: displayRows.filter((row) => row.kind === "item").length,
     total,
     groupTotals,
+    recap: buildRabPdfRecapData(detail),
   };
 }
 
@@ -473,6 +521,122 @@ function drawRecap(
   });
 
   return y + boxHeight;
+}
+
+const RECAP_COLUMN_WIDTHS = {
+  no: 28,
+  group: 267.28,
+  item: 42,
+  amount: 118,
+  percent: 60,
+};
+
+/** Ruang minimum agar tabel detail tidak dimulai dengan 1 baris yatim. */
+const DETAIL_MIN_START_SPACE = 120;
+
+/**
+ * Blok "Rekapitulasi per Kelompok" di atas tabel detail.
+ * Mengembalikan Y akhir blok (finalY autoTable) untuk menentukan posisi tabel
+ * detail berikutnya.
+ */
+function drawGroupRecapTable(
+  doc: PdfDocument,
+  autoTable: AutoTableModule["autoTable"],
+  data: RabPdfData,
+  sectionTopY: number,
+): number {
+  const recap = data.recap;
+  const total = recap.total;
+
+  const body: CellDef[][] =
+    recap.rows.length > 0
+      ? recap.rows.map((row, index) => [
+          { content: String(index + 1), styles: { halign: "center" } },
+          { content: row.label, styles: { halign: "left" } },
+          { content: String(row.itemCount), styles: { halign: "center" } },
+          { content: formatRupiah(row.amount), styles: { halign: "right" } },
+          {
+            content: formatRecapPercent(row.amount, total),
+            styles: { halign: "right" },
+          },
+        ])
+      : [
+          [
+            {
+              content: "Belum ada item pekerjaan",
+              colSpan: 5,
+              styles: {
+                halign: "center",
+                fontStyle: "italic",
+                textColor: [MUTED.r, MUTED.g, MUTED.b],
+              },
+            },
+          ],
+        ];
+
+  const startY = sectionTopY + 16;
+
+  autoTable(doc, {
+    startY,
+    margin: {
+      left: MARGIN.left,
+      right: MARGIN.right,
+      top: CONTINUATION_TOP,
+      bottom: MARGIN.bottom,
+    },
+    head: [["No", "Uraian Kelompok Pekerjaan", "Item", "Jumlah Harga (Rp)", "%"]],
+    body,
+    foot: [
+      [
+        { content: "GRAND TOTAL", colSpan: 3, styles: { halign: "right" } },
+        { content: formatRupiah(total), styles: { halign: "right" } },
+        {
+          content: total > 0 ? "100%" : "0%",
+          styles: { halign: "right" },
+        },
+      ],
+    ],
+    theme: "grid",
+    showHead: "everyPage",
+    showFoot: "lastPage",
+    rowPageBreak: "avoid",
+    styles: {
+      font: "helvetica",
+      fontSize: 8.2,
+      cellPadding: { top: 4, right: 5, bottom: 4, left: 5 },
+      lineColor: [LINE.r, LINE.g, LINE.b],
+      lineWidth: 0.4,
+      textColor: [INK.r, INK.g, INK.b],
+      overflow: "linebreak",
+      valign: "middle",
+    },
+    headStyles: {
+      fillColor: [ACCENT.r, ACCENT.g, ACCENT.b],
+      textColor: [255, 255, 255],
+      fontStyle: "bold",
+      fontSize: 8.2,
+      halign: "center",
+      lineColor: [ACCENT.r, ACCENT.g, ACCENT.b],
+    },
+    footStyles: {
+      fillColor: [ACCENT.r, ACCENT.g, ACCENT.b],
+      textColor: [255, 255, 255],
+      fontStyle: "bold",
+      fontSize: 8.4,
+      lineColor: [ACCENT.r, ACCENT.g, ACCENT.b],
+    },
+    alternateRowStyles: { fillColor: [STRIPE.r, STRIPE.g, STRIPE.b] },
+    columnStyles: {
+      0: { cellWidth: RECAP_COLUMN_WIDTHS.no, halign: "center" },
+      1: { cellWidth: RECAP_COLUMN_WIDTHS.group, halign: "left" },
+      2: { cellWidth: RECAP_COLUMN_WIDTHS.item, halign: "center" },
+      3: { cellWidth: RECAP_COLUMN_WIDTHS.amount, halign: "right" },
+      4: { cellWidth: RECAP_COLUMN_WIDTHS.percent, halign: "right" },
+    },
+  });
+
+  const state = doc as unknown as { lastAutoTable?: { finalY: number } };
+  return state.lastAutoTable?.finalY ?? startY;
 }
 
 /** Blok tanda tangan tiga kolom. */
@@ -834,7 +998,26 @@ export async function buildRabPdf(
     creator: "RAB Mini",
   });
 
-  const tableStartY = drawDocumentHeader(doc, detail, profile);
+  const headerBottomY = drawDocumentHeader(doc, detail, profile);
+
+  // Blok Rekapitulasi per Kelompok di atas tabel detail.
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.4);
+  doc.setTextColor(ACCENT.r, ACCENT.g, ACCENT.b);
+  doc.text("REKAPITULASI PER KELOMPOK", MARGIN.left, headerBottomY + 2);
+
+  const recapEndY = drawGroupRecapTable(
+    doc,
+    autoTable,
+    data,
+    headerBottomY + 2,
+  );
+  let tableStartY = recapEndY + 16;
+  if (PAGE_HEIGHT - MARGIN.bottom - tableStartY < DETAIL_MIN_START_SPACE) {
+    doc.addPage();
+    tableStartY = CONTINUATION_TOP;
+  }
+
   // Ukuran font tabel harus aktif sebelum paginasi agar splitTextToSize
   // mengukur tinggi baris dengan skala yang benar.
   doc.setFont("helvetica", "normal");

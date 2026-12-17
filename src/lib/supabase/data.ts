@@ -621,9 +621,48 @@ export async function fetchWorkItemRecord(
   return { item: mapWorkItemRow(row), documentId: row.rab_id };
 }
 
+export type WorkItemStructurePatch = Partial<{
+  groupName: string | null;
+  subgroupName: string | null;
+  itemGroupName: string | null;
+  sortOrder: number | null;
+}>;
+
+export type WorkItemPatch = Partial<
+  Omit<
+    RabWorkItem,
+    "groupName" | "subgroupName" | "itemGroupName" | "sortOrder"
+  >
+> &
+  WorkItemStructurePatch;
+
+function structureColumns(
+  patch: WorkItemStructurePatch,
+): Record<string, unknown> | null {
+  const columns: Record<string, unknown> = {};
+
+  if (patch.groupName !== undefined) {
+    columns.group_name = patch.groupName?.trim() || null;
+  }
+  if (patch.subgroupName !== undefined) {
+    columns.subgroup_name = patch.subgroupName?.trim() || null;
+  }
+  if (patch.itemGroupName !== undefined) {
+    columns.item_group_name = patch.itemGroupName?.trim() || null;
+  }
+  if (patch.sortOrder !== undefined) {
+    columns.sort_order =
+      typeof patch.sortOrder === "number" && Number.isFinite(patch.sortOrder)
+        ? Math.trunc(patch.sortOrder)
+        : null;
+  }
+
+  return Object.keys(columns).length > 0 ? columns : null;
+}
+
 export async function updateWorkItemRecord(
   id: string,
-  patch: Partial<RabWorkItem>,
+  patch: WorkItemPatch,
 ): Promise<RabWorkItem | null> {
   const columns: Record<string, unknown> = {};
 
@@ -661,6 +700,43 @@ export async function updateWorkItemRecord(
 
   if (error) throw writeError("memperbarui item pekerjaan", error);
   return data ? mapWorkItemRow(data as RabItemRow) : null;
+}
+
+const STRUCTURE_UPDATE_CHUNK_SIZE = 25;
+
+/**
+ * Simpan pembaruan struktur (GROUP/SUBGROUP/ITEM GROUP/urutan) untuk banyak
+ * item sekaligus. Tiap baris diperbarui berdasarkan `id` sehingga RLS tetap
+ * berlaku; kegagalan dipetakan lewat `writeError` agar pesan konsisten.
+ */
+export async function updateWorkItemsStructureRecord(
+  updates: Array<{ id: string; patch: WorkItemStructurePatch }>,
+): Promise<void> {
+  const prepared = updates
+    .map((update) => ({
+      id: update.id,
+      columns: structureColumns(update.patch),
+    }))
+    .filter(
+      (update): update is { id: string; columns: Record<string, unknown> } =>
+        update.columns !== null && Boolean(update.id),
+    );
+
+  if (prepared.length === 0) return;
+
+  const supabase = getSupabaseClient();
+  for (let index = 0; index < prepared.length; index += STRUCTURE_UPDATE_CHUNK_SIZE) {
+    const chunk = prepared.slice(index, index + STRUCTURE_UPDATE_CHUNK_SIZE);
+    await Promise.all(
+      chunk.map(async ({ id, columns }) => {
+        const { error } = await supabase
+          .from("rab_items")
+          .update(columns)
+          .eq("id", id);
+        if (error) throw writeError("memperbarui struktur item pekerjaan", error);
+      }),
+    );
+  }
 }
 
 export async function deleteWorkItemRecord(id: string): Promise<void> {

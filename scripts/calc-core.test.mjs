@@ -524,6 +524,548 @@ test("M8 regression: legacy document without sortOrder returns a rank for middle
   );
 });
 
+test("Batch 6A: planCreateGroupWithItem validates, normalizes, and places new groups deterministically", () => {
+  assert.throws(
+    () => hierarchy.planCreateGroupWithItem([], { groupName: "   " }),
+    /wajib diisi/,
+  );
+
+  // Normalisasi + promosi itemGroupName tanpa subgroupName.
+  assert.deepEqual(
+    hierarchy.planCreateGroupWithItem([], {
+      groupName: "  Pondasi ",
+      itemGroupName: "  Beton ",
+    }),
+    {
+      groupName: "Pondasi",
+      subgroupName: "Beton",
+      itemGroupName: null,
+      sortOrder: 1,
+      sortOrderUpdates: [],
+    },
+  );
+  assert.equal(
+    hierarchy.planCreateGroupWithItem([], {
+      groupName: "G",
+      subgroupName: "   ",
+      itemGroupName: "IG",
+    }).subgroupName,
+    "IG",
+  );
+
+  // GROUP baru di akhir dokumen: maxSort + 1, null untuk legacy, 1 untuk kosong.
+  const numeric = [
+    item("a", { groupName: "G", sortOrder: 10 }),
+    item("b", { groupName: "G", sortOrder: 20 }),
+  ];
+  assert.deepEqual(
+    hierarchy.planCreateGroupWithItem(numeric, { groupName: "Baru" }),
+    {
+      groupName: "Baru",
+      subgroupName: null,
+      itemGroupName: null,
+      sortOrder: 21,
+      sortOrderUpdates: [],
+    },
+  );
+  const legacyTop = [item("a", { groupName: "G" })];
+  assert.equal(
+    hierarchy.planCreateGroupWithItem(legacyTop, { groupName: "Baru" })
+      .sortOrder,
+    null,
+  );
+
+  // Legacy sisip di tengah: inisialisasi berurutan 1..n dengan celah di rank baru.
+  const legacy = [
+    item("a", { groupName: "G" }),
+    item("b", { groupName: "G" }),
+    item("h", { groupName: "H" }),
+  ];
+  const legacyPlan = hierarchy.planCreateGroupWithItem(legacy, {
+    groupName: "G",
+    subgroupName: "S2",
+    anchorItemId: "a",
+  });
+  assert.equal(legacyPlan.sortOrder, 3);
+  assert.deepEqual(legacyPlan.sortOrderUpdates, [
+    { id: "a", sortOrder: 1 },
+    { id: "b", sortOrder: 2 },
+    { id: "h", sortOrder: 4 },
+  ]);
+  const reindexedLegacy = legacy.map((entry) => {
+    const update = legacyPlan.sortOrderUpdates.find(
+      (candidate) => candidate.id === entry.id,
+    );
+    return update ? { ...entry, sortOrder: update.sortOrder } : entry;
+  });
+  assert.deepEqual(
+    hierarchy
+      .sortWorkItems([
+        ...reindexedLegacy,
+        item("new", {
+          groupName: legacyPlan.groupName,
+          subgroupName: legacyPlan.subgroupName,
+          itemGroupName: legacyPlan.itemGroupName,
+          sortOrder: legacyPlan.sortOrder,
+        }),
+      ])
+      .map((entry) => entry.id),
+    ["a", "b", "new", "h"],
+  );
+
+  // Legacy di ujung dokumen: null, tanpa update batch.
+  const legacyEnd = [item("h", { groupName: "H" }), item("a", { groupName: "G" })];
+  const legacyEndPlan = hierarchy.planCreateGroupWithItem(legacyEnd, {
+    groupName: "G",
+    subgroupName: "S",
+    anchorItemId: "a",
+  });
+  assert.equal(legacyEndPlan.sortOrder, null);
+  assert.deepEqual(legacyEndPlan.sortOrderUpdates, []);
+
+  // Numeric dengan celah: sortOrder mengisi celah setelah blok induk.
+  const gap = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("b", { groupName: "G", sortOrder: 5 }),
+    item("h", { groupName: "H", sortOrder: 10 }),
+  ];
+  const gapPlan = hierarchy.planCreateGroupWithItem(gap, {
+    groupName: "G",
+    subgroupName: "S",
+    anchorItemId: "a",
+  });
+  assert.equal(gapPlan.sortOrder, 6);
+  assert.deepEqual(gapPlan.sortOrderUpdates, []);
+
+  // Numeric rapat: nilai sama dengan item terakhir blok (stabil setelahnya).
+  const tight = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("b", { groupName: "G", sortOrder: 2 }),
+    item("h", { groupName: "H", sortOrder: 3 }),
+  ];
+  const tightPlan = hierarchy.planCreateGroupWithItem(tight, {
+    groupName: "G",
+    subgroupName: "S",
+    anchorItemId: "a",
+  });
+  assert.equal(tightPlan.sortOrder, 2);
+  assert.deepEqual(
+    hierarchy
+      .sortWorkItems([
+        ...tight,
+        item("new", { sortOrder: tightPlan.sortOrder }),
+      ])
+      .map((entry) => entry.id),
+    ["a", "b", "new", "h"],
+  );
+
+  // Anchor mengunci blok GROUP berulang.
+  const repeated = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("h", { groupName: "H", sortOrder: 2 }),
+    item("c", { groupName: "G", sortOrder: 3 }),
+    item("d", { groupName: "G", sortOrder: 4 }),
+  ];
+  const anchored = hierarchy.planCreateGroupWithItem(repeated, {
+    groupName: "G",
+    subgroupName: "S",
+    anchorItemId: "a",
+  });
+  assert.equal(anchored.sortOrder, 1);
+  assert.deepEqual(
+    hierarchy
+      .sortWorkItems([...repeated, item("new", { sortOrder: anchored.sortOrder })])
+      .map((entry) => entry.id),
+    ["a", "new", "h", "c", "d"],
+  );
+
+  // ITEM GROUP baru di dalam SUBGROUP yang sudah ada.
+  const nested = hierarchy.planCreateGroupWithItem(
+    [
+      item("a", { groupName: "G", subgroupName: "S1", sortOrder: 1 }),
+      item("h", { groupName: "H", sortOrder: 2 }),
+    ],
+    {
+      groupName: "G",
+      subgroupName: "S1",
+      itemGroupName: "IG",
+      anchorItemId: "a",
+    },
+  );
+  assert.equal(nested.itemGroupName, "IG");
+  assert.equal(nested.sortOrder, 1);
+
+  assert.throws(
+    () =>
+      hierarchy.planCreateGroupWithItem(numeric, {
+        groupName: "G",
+        subgroupName: "S",
+        anchorItemId: "tidak-ada",
+      }),
+    /tidak lagi tersedia/,
+  );
+});
+
+test("Batch 6A: planRenameGroup targets only the anchored heading occurrence and handles promoted labels", () => {
+  const items = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("b", { groupName: "G", subgroupName: "S1", sortOrder: 2 }),
+    item("c", { groupName: "H", sortOrder: 3 }),
+    item("d", { groupName: "G", subgroupName: "S1", sortOrder: 4 }),
+  ];
+
+  // GROUP berulang: anchor a hanya mengubah blok pertama (a,b).
+  assert.deepEqual(
+    hierarchy.planRenameGroup(
+      items,
+      { level: "group", groupName: "G" },
+      "  G Baru ",
+      "a",
+    ),
+    [
+      { id: "a", patch: { groupName: "G Baru" } },
+      { id: "b", patch: { groupName: "G Baru" } },
+    ],
+  );
+
+  // Anchor d hanya mengubah blok kedua (d).
+  assert.deepEqual(
+    hierarchy.planRenameGroup(
+      items,
+      { level: "group", groupName: "G" },
+      "G2",
+      "d",
+    ),
+    [{ id: "d", patch: { groupName: "G2" } }],
+  );
+
+  // Tanpa anchor: hanya blok kontigu pertama yang diubah.
+  assert.deepEqual(
+    hierarchy.planRenameGroup(items, { level: "group", groupName: "G" }, "G3"),
+    [
+      { id: "a", patch: { groupName: "G3" } },
+      { id: "b", patch: { groupName: "G3" } },
+    ],
+  );
+
+  // SUBGROUP berulang di blok GROUP terpisah.
+  const repeatedSubgroups = [
+    item("a", { groupName: "G", subgroupName: "S1", sortOrder: 1 }),
+    item("x", { groupName: "G", subgroupName: "S2", sortOrder: 2 }),
+    item("b", { groupName: "G", subgroupName: "S1", sortOrder: 3 }),
+  ];
+  assert.deepEqual(
+    hierarchy.planRenameGroup(
+      repeatedSubgroups,
+      { level: "subgroup", groupName: "G", subgroupName: "S1" },
+      "S1 Baru",
+      "b",
+    ),
+    [{ id: "b", patch: { subgroupName: "S1 Baru" } }],
+  );
+
+  // Item dengan itemGroupName dipromosikan: rename SUBGROUP mem-patch itemGroupName.
+  const promoted = [
+    item("p1", { groupName: "G", itemGroupName: "IG", sortOrder: 1 }),
+    item("p2", { groupName: "G", itemGroupName: "IG", sortOrder: 2 }),
+  ];
+  assert.deepEqual(
+    hierarchy.planRenameGroup(
+      promoted,
+      { level: "subgroup", groupName: "G", subgroupName: "IG" },
+      "IG Baru",
+    ),
+    [
+      { id: "p1", patch: { itemGroupName: "IG Baru" } },
+      { id: "p2", patch: { itemGroupName: "IG Baru" } },
+    ],
+  );
+  const patchedPromoted = promoted.map((entry) => ({
+    ...entry,
+    itemGroupName: "IG Baru",
+  }));
+  assert.deepEqual(hierarchy.effectiveHierarchyPath(patchedPromoted[0]), {
+    groupName: "G",
+    subgroupName: "IG Baru",
+    itemGroupName: null,
+  });
+
+  // Rename ITEM GROUP.
+  const itemGroups = [
+    item("x", { groupName: "G", subgroupName: "S1", itemGroupName: "IG1", sortOrder: 1 }),
+    item("y", { groupName: "G", subgroupName: "S1", itemGroupName: "IG2", sortOrder: 2 }),
+  ];
+  assert.deepEqual(
+    hierarchy.planRenameGroup(
+      itemGroups,
+      {
+        level: "item_group",
+        groupName: "G",
+        subgroupName: "S1",
+        itemGroupName: "IG1",
+      },
+      "IG Baru",
+    ),
+    [{ id: "x", patch: { itemGroupName: "IG Baru" } }],
+  );
+
+  // No-op, validasi kosong, dan anchor hilang.
+  assert.deepEqual(
+    hierarchy.planRenameGroup(
+      items,
+      { level: "group", groupName: "G" },
+      " G ",
+      "a",
+    ),
+    [],
+  );
+  assert.throws(
+    () =>
+      hierarchy.planRenameGroup(
+        items,
+        { level: "group", groupName: "G" },
+        "   ",
+      ),
+    /wajib diisi/,
+  );
+  assert.throws(
+    () =>
+      hierarchy.planRenameGroup(
+        items,
+        { level: "group", groupName: "G" },
+        "G2",
+        "tidak-ada",
+      ),
+    /tidak ditemukan/,
+  );
+});
+
+test("Batch 6A: planMoveItemToGroup reindexes sequentially, locks anchored blocks, and supports ungrouped", () => {
+  const items = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("b", { groupName: "G", sortOrder: 2 }),
+    item("c", { groupName: "H", sortOrder: 3 }),
+    item("d", { groupName: "H", sortOrder: 4 }),
+  ];
+
+  // Pindah ke akhir blok H: seluruh item diurutkan ulang 1..4.
+  assert.deepEqual(
+    hierarchy.planMoveItemToGroup(items, "a", { groupName: "H" }),
+    [
+      { id: "b", patch: { sortOrder: 1 } },
+      { id: "c", patch: { sortOrder: 2 } },
+      { id: "d", patch: { sortOrder: 3 } },
+      {
+        id: "a",
+        patch: {
+          groupName: "H",
+          subgroupName: null,
+          itemGroupName: null,
+          sortOrder: 4,
+        },
+      },
+    ],
+  );
+
+  // Pindah ke ungrouped (tanpa blok ungrouped yang ada -> akhir dokumen).
+  assert.deepEqual(
+    hierarchy.planMoveItemToGroup(items, "c", {
+      groupName: null,
+      subgroupName: null,
+      itemGroupName: null,
+    }),
+    [
+      { id: "d", patch: { sortOrder: 3 } },
+      {
+        id: "c",
+        patch: {
+          groupName: null,
+          subgroupName: null,
+          itemGroupName: null,
+          sortOrder: 4,
+        },
+      },
+    ],
+  );
+
+  // Pindah ke blok ungrouped yang sudah ada: label dibersihkan; sortOrder tetap.
+  const withUngrouped = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("u", { sortOrder: 2 }),
+    item("b", { groupName: "G", sortOrder: 3 }),
+  ];
+  assert.deepEqual(
+    hierarchy.planMoveItemToGroup(withUngrouped, "b", {
+      groupName: null,
+      subgroupName: null,
+      itemGroupName: null,
+    }),
+    [
+      {
+        id: "b",
+        patch: { groupName: null, subgroupName: null, itemGroupName: null },
+      },
+    ],
+  );
+
+  // Anchor mengunci blok GROUP berulang.
+  const repeated = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("x", { groupName: "H", sortOrder: 2 }),
+    item("b", { groupName: "G", sortOrder: 3 }),
+    item("c", { groupName: "G", sortOrder: 4 }),
+    item("h", { groupName: "H", sortOrder: 5 }),
+  ];
+  assert.deepEqual(
+    hierarchy.planMoveItemToGroup(repeated, "h", {
+      groupName: "G",
+      anchorItemId: "a",
+    }),
+    [
+      {
+        id: "h",
+        patch: {
+          groupName: "G",
+          subgroupName: null,
+          itemGroupName: null,
+          sortOrder: 2,
+        },
+      },
+      { id: "x", patch: { sortOrder: 3 } },
+      { id: "b", patch: { sortOrder: 4 } },
+      { id: "c", patch: { sortOrder: 5 } },
+    ],
+  );
+
+  // Target dengan itemGroupName tanpa subgroupName dipromosikan ke subgroupName.
+  assert.deepEqual(
+    hierarchy.planMoveItemToGroup(
+      [
+        item("a", { groupName: "G", sortOrder: 1 }),
+        item("b", { groupName: "H", sortOrder: 2 }),
+      ],
+      "b",
+      { groupName: "G", itemGroupName: "IG" },
+    ),
+    [
+      {
+        id: "b",
+        patch: { groupName: "G", subgroupName: "IG", itemGroupName: null },
+      },
+    ],
+  );
+
+  // Dokumen legacy tanpa sortOrder tetap diinisialisasi 1..n.
+  const legacy = [
+    item("a", { groupName: "G" }),
+    item("b", { groupName: "G" }),
+    item("c", { groupName: "H" }),
+  ];
+  assert.deepEqual(
+    hierarchy.planMoveItemToGroup(legacy, "c", { groupName: "G" }),
+    [
+      { id: "a", patch: { sortOrder: 1 } },
+      { id: "b", patch: { sortOrder: 2 } },
+      {
+        id: "c",
+        patch: {
+          groupName: "G",
+          subgroupName: null,
+          itemGroupName: null,
+          sortOrder: 3,
+        },
+      },
+    ],
+  );
+
+  // No-op: sudah berada di jalur target sebagai item terakhir; item hilang -> [].
+  const grouped = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("b", { groupName: "G", sortOrder: 2 }),
+  ];
+  assert.deepEqual(
+    hierarchy.planMoveItemToGroup(grouped, "b", { groupName: "G" }),
+    [],
+  );
+  assert.deepEqual(
+    hierarchy.planMoveItemToGroup(grouped, "missing", { groupName: "G" }),
+    [],
+  );
+
+  assert.throws(
+    () =>
+      hierarchy.planMoveItemToGroup(grouped, "a", {
+        groupName: "G",
+        anchorItemId: "missing",
+      }),
+    /tidak lagi tersedia/,
+  );
+});
+
+test("Batch 6A: planReorderItem swaps neighbors inside the same block and initializes legacy sortOrder", () => {
+  const items = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("b", { groupName: "G", sortOrder: 2 }),
+    item("c", { groupName: "H", sortOrder: 3 }),
+    item("d", { groupName: "H", sortOrder: 4 }),
+  ];
+
+  assert.deepEqual(hierarchy.planReorderItem(items, "b", "up"), [
+    { id: "b", sortOrder: 1 },
+    { id: "a", sortOrder: 2 },
+  ]);
+  assert.deepEqual(hierarchy.planReorderItem(items, "a", "up"), []);
+  // b adalah item terakhir blok G; c berada di blok H.
+  assert.deepEqual(hierarchy.planReorderItem(items, "b", "down"), []);
+  assert.deepEqual(hierarchy.planReorderItem(items, "c", "down"), [
+    { id: "d", sortOrder: 3 },
+    { id: "c", sortOrder: 4 },
+  ]);
+  assert.deepEqual(hierarchy.planReorderItem(items, "missing", "up"), []);
+
+  // Blok berbeda SUBGROUP tidak boleh bertukar.
+  const subgroups = [
+    item("a", { groupName: "G", subgroupName: "S1", sortOrder: 1 }),
+    item("b", { groupName: "G", subgroupName: "S1", sortOrder: 2 }),
+    item("c", { groupName: "G", subgroupName: "S2", sortOrder: 3 }),
+  ];
+  assert.deepEqual(hierarchy.planReorderItem(subgroups, "c", "up"), []);
+
+  // Dokumen legacy (sortOrder null): inisialisasi 1..n setelah swap.
+  const legacy = [
+    item("a", { groupName: "G" }),
+    item("b", { groupName: "G" }),
+    item("c", { groupName: "G" }),
+  ];
+  assert.deepEqual(hierarchy.planReorderItem(legacy, "c", "up"), [
+    { id: "a", sortOrder: 1 },
+    { id: "c", sortOrder: 2 },
+    { id: "b", sortOrder: 3 },
+  ]);
+
+  // Satu item null di dokumen memicu inisialisasi berurutan seluruh dokumen.
+  const mixed = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("b", { groupName: "G", sortOrder: 2 }),
+    item("c", { groupName: "H" }),
+  ];
+  assert.deepEqual(hierarchy.planReorderItem(mixed, "b", "up"), [
+    { id: "b", sortOrder: 1 },
+    { id: "a", sortOrder: 2 },
+    { id: "c", sortOrder: 3 },
+  ]);
+
+  // sortOrder kembar pada tetangga yang ditukar: reindex deterministik,
+  // hanya item yang nilainya benar-benar berubah yang dikembalikan.
+  const duplicate = [
+    item("a", { groupName: "G", sortOrder: 1 }),
+    item("b", { groupName: "G", sortOrder: 1 }),
+  ];
+  assert.deepEqual(hierarchy.planReorderItem(duplicate, "b", "up"), [
+    { id: "a", sortOrder: 2 },
+  ]);
+});
+
 /* -------------------------------------------------------------------------- */
 /*  rab-compare.ts                                                            */
 /* -------------------------------------------------------------------------- */
