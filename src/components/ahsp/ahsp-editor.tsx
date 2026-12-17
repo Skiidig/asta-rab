@@ -141,6 +141,8 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
       toast.error("Gagal menyimpan komponen", {
         description: toErrorMessage(caught),
       });
+      // Teruskan ke dialog agar pesan error juga tampil inline di form.
+      throw caught;
     }
   }
 
@@ -241,7 +243,7 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
           </div>
           <div>
             <dt className="text-[11px] text-muted-foreground">Komponen</dt>
-            <dd className="mt-0.5 font-medium text-foreground">
+            <dd className="mt-0.5 font-medium text-foreground tabular-nums">
               {analysis.components.length} item
             </dd>
           </div>
@@ -333,7 +335,10 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
                     {group.components.map((component) => (
                       <TableRow key={component.id}>
                         <TableCell className="max-w-[280px]">
-                          <span className="block truncate font-medium text-foreground">
+                          <span
+                            className="block truncate font-medium text-foreground"
+                            title={component.resourceName || "Tanpa nama"}
+                          >
                             {component.resourceName || "Tanpa nama"}
                           </span>
                           {component.catalogItemId ? (
@@ -449,7 +454,7 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
           </>
         }
         confirmLabel="Hapus komponen"
-        onConfirm={() => void handleDeleteComponent()}
+        onConfirm={handleDeleteComponent}
       />
 
       <ConfirmDialog
@@ -464,7 +469,7 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
           </>
         }
         confirmLabel="Hapus analisis"
-        onConfirm={() => void handleDeleteAnalysis()}
+        onConfirm={handleDeleteAnalysis}
       />
     </div>
   );

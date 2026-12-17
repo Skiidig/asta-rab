@@ -62,6 +62,18 @@ export function formatQuantityForEditing(value: number): string {
 }
 
 /**
+ * Mode edit besaran dengan koma desimal untuk input yang sedang fokus (L5).
+ *
+ * Tanpa pemisah ribuan agar tidak membingungkan parser: `1500,25` dan
+ * `12,345`. Saat diketik, `parseNumberInput` tetap menerima `.` maupun `,`
+ * sebagai desimal besaran.
+ */
+export function formatQuantityForEditingComma(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  return decimalString(value).replace(".", ",");
+}
+
+/**
  * Tampilan volume agar konsisten dengan jumlah harga.
  *
  * Contoh: 0,9375 × 1.000.000 = 937.500 → tampil `0,9375` (bukan `0,94`);

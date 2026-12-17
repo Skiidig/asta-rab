@@ -117,13 +117,16 @@ export function ProjectsView() {
             </div>
 
             <div className="flex items-center justify-between gap-3">
-              <p className="text-[13px] text-muted-foreground" aria-live="polite">
+              <p
+                className="text-[13px] text-muted-foreground tabular-nums"
+                aria-live="polite"
+              >
                 {filtered.length} dari {projects.length} proyek
               </p>
               <div
                 role="group"
                 aria-label="Tampilan"
-                className="flex items-center rounded-lg border border-border bg-surface p-0.5 shadow-xs"
+                className="hidden items-center rounded-lg border border-border bg-surface p-0.5 shadow-xs md:flex"
               >
                 <ViewToggle
                   active={view === "table"}
@@ -215,7 +218,7 @@ function ViewToggle({
       aria-label={label}
       aria-pressed={active}
       className={cn(
-        "flex size-7 items-center justify-center rounded-md transition-colors",
+        "flex size-7 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         active
           ? "bg-foreground/[0.06] text-foreground"
           : "text-muted-foreground hover:text-foreground",

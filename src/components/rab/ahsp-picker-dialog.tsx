@@ -224,7 +224,10 @@ export function AhspPickerDialog({
                     className="flex w-full items-start justify-between gap-3 rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:border-border hover:bg-background focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 focus-visible:outline-none"
                   >
                     <span className="min-w-0">
-                      <span className="block truncate text-[13px] font-medium text-foreground">
+                      <span
+                        className="block truncate text-[13px] font-medium text-foreground"
+                        title={analysis.name}
+                      >
                         {analysis.name}
                       </span>
                       <span className="mt-0.5 block text-xs text-muted-foreground">

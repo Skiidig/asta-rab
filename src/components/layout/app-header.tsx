@@ -1,9 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
-import { Bell, Menu, Search } from "lucide-react";
-import { toast } from "sonner";
+import { Menu } from "lucide-react";
 
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import { Breadcrumbs } from "@/components/layout/breadcrumbs";
@@ -38,31 +36,7 @@ export function AppHeader({ title }: { title: string }) {
           </h1>
           <Breadcrumbs />
         </div>
-        <Link
-          href="/projects"
-          aria-label="Buka daftar proyek untuk mencari"
-          className="hidden h-9 items-center gap-2 rounded-lg border border-border bg-background/60 px-3 text-[13px] text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground md:flex md:w-56"
-        >
-          <Search className="size-4" />
-          <span>Cari proyek…</span>
-        </Link>
-
         <ThemeMenu />
-
-        <button
-          type="button"
-          aria-label="Notifikasi"
-          onClick={() =>
-            toast.info("Belum ada notifikasi", {
-              description:
-                "Notifikasi akan tersedia setelah autentikasi ditambahkan.",
-            })
-          }
-          className="relative flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-        >
-          <Bell className="size-[18px]" strokeWidth={1.8} />
-          <span className="absolute top-2 right-2 size-2 rounded-full bg-primary ring-2 ring-surface" />
-        </button>
 
         <div aria-hidden className="h-6 w-px bg-border" />
 

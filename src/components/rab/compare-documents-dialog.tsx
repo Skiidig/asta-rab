@@ -415,7 +415,7 @@ export function CompareDocumentsDialog({
             ) : (
               <FileSpreadsheet />
             )}
-            {exporting ? "Menyiapkan Excel…" : "Export Excel"}
+            {exporting ? "Menyiapkan Excel…" : "Ekspor Excel"}
           </Button>
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Tutup

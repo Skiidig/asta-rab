@@ -46,7 +46,6 @@ import {
   evaluateImportGuard,
   hasSubtotalWarning,
   inspectSpreadsheetNumber,
-  isSupportedExcelFileName,
   isUnreadableSubtotalCheck,
   mapColumns,
   MAX_FILE_BYTES,
@@ -137,6 +136,7 @@ export function ImportExcelDialog({
 
   const [sheetName, setSheetName] = useState("");
   const [headerRow, setHeaderRow] = useState(1);
+  const [headerRowDraft, setHeaderRowDraft] = useState("1");
   const [mapping, setMapping] = useState<ColumnMapping>(EMPTY_MAPPING);
   const [numberFormats, setNumberFormats] = useState<NumberFormatConfig>(
     DEFAULT_NUMBER_FORMAT_CONFIG,
@@ -217,9 +217,20 @@ export function ImportExcelDialog({
     return rows;
   }, [matrix, headerRow, headerInfo]);
 
+  const mappedFields = useMemo(
+    () => IMPORT_FIELDS.filter((field) => mapping[field.key] !== null),
+    [mapping],
+  );
+
   if (!open) return null;
 
   const hasProject = projects.length > 0;
+
+  function handleDialogOpenChange(next: boolean) {
+    // Tahan Esc/klik luar/tombol tutup selama impor berjalan.
+    if (importing) return;
+    onOpenChange(next);
+  }
 
   async function handleFileChange(selected: File | null) {
     setFile(selected);
@@ -235,13 +246,8 @@ export function ImportExcelDialog({
 
     if (!selected) return;
 
-    if (!isSupportedExcelFileName(selected.name)) {
-      setFileError(
-        "Format berkas tidak didukung. Pilih berkas Excel berformat .xlsx atau .xls.",
-      );
-      return;
-    }
-
+    // Validasi ekstensi (.xlsx vs .xls) didelegasikan ke parser agar pesan
+    // penolakannya konsisten dengan migrasi ExcelJS.
     if (selected.size > MAX_FILE_BYTES) {
       setFileError(
         `Berkas terlalu besar (${(selected.size / 1024 / 1024).toFixed(1)} MB). Maksimal ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
@@ -260,6 +266,7 @@ export function ImportExcelDialog({
       setParsed(result);
       setSheetName(firstSheet);
       setHeaderRow(headerIndex + 1);
+      setHeaderRowDraft(String(headerIndex + 1));
       setMapping(mapColumns(resolveHeader(firstMatrix, headerIndex).labels));
       setMetadata(detectWorkbookMetadata(firstMatrix, headerIndex));
 
@@ -279,6 +286,7 @@ export function ImportExcelDialog({
 
     setSheetName(name);
     setHeaderRow(headerIndex + 1);
+    setHeaderRowDraft(String(headerIndex + 1));
     setMapping(mapColumns(resolveHeader(nextMatrix, headerIndex).labels));
     setMetadata(detectWorkbookMetadata(nextMatrix, headerIndex));
     setOverrides({});
@@ -287,11 +295,13 @@ export function ImportExcelDialog({
     setShowAllProblems(false);
   }
 
-  function applyHeaderRow(value: number) {
+  function applyHeaderRow(next: number) {
+    const max = Math.max(matrix.length, 1);
     const safe = Math.max(
       1,
-      Math.min(Number.isFinite(value) ? Math.floor(value) : 1, Math.max(matrix.length, 1)),
+      Math.min(Number.isFinite(next) ? Math.floor(next) : headerRow, max),
     );
+    if (safe === headerRow) return;
 
     setHeaderRow(safe);
     setMapping(mapColumns(resolveHeader(matrix, safe - 1).labels));
@@ -299,6 +309,31 @@ export function ImportExcelDialog({
     setConfirmPartialImport(false);
     setConfirmTruncatedImport(false);
     setShowAllProblems(false);
+  }
+
+  function handleHeaderRowChange(raw: string) {
+    setHeaderRowDraft(raw);
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return;
+    const parsed = Number(trimmed);
+    const max = Math.max(matrix.length, 1);
+    // String kosong/tidak valid/di luar jangkauan tidak mengubah headerRow,
+    // sehingga rencana impor tetap stabil sampai blur/Enter.
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > max) return;
+    applyHeaderRow(parsed);
+  }
+
+  function commitHeaderRowDraft() {
+    const trimmed = headerRowDraft.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      setHeaderRowDraft(String(headerRow));
+      return;
+    }
+    const parsed = Number(trimmed);
+    const max = Math.max(matrix.length, 1);
+    const safe = Math.max(1, Math.min(Math.floor(parsed), max));
+    setHeaderRowDraft(String(safe));
+    applyHeaderRow(safe);
   }
 
   function setFieldMapping(field: ImportFieldKey, value: string) {
@@ -343,6 +378,7 @@ export function ImportExcelDialog({
   }
 
   async function handleImport() {
+    if (importing) return;
     if (!plan || !guard.canImport) return;
     if (truncationActive && !confirmTruncatedImport) return;
 
@@ -351,7 +387,7 @@ export function ImportExcelDialog({
     try {
       const document = await importDocument({
         projectId,
-        title: title.trim() || "RAB Import",
+        title: title.trim() || "RAB Impor",
         date: todayLocalISO(),
         items: plan.items.map((row) => ({
           description: row.description,
@@ -365,26 +401,26 @@ export function ImportExcelDialog({
         })),
       });
 
-      toast.success("Import Excel selesai", {
+      toast.success("Impor Excel selesai", {
         description: `${plan.items.length} item masuk ke "${document.title}".`,
       });
       onOpenChange(false);
       router.push(`/rab/${document.id}`);
     } catch (caught) {
-      toast.error("Import gagal", { description: toErrorMessage(caught) });
+      toast.error("Impor gagal", { description: toErrorMessage(caught) });
     } finally {
       setImporting(false);
     }
   }
 
   return (
-    <Dialog open onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={handleDialogOpenChange}>
       <DialogContent
         className="flex max-h-[calc(100dvh-2rem)] max-w-2xl flex-col overflow-hidden"
         aria-busy={parsing || importing || undefined}
       >
         <DialogHeader className="shrink-0 border-b border-border pb-3">
-          <DialogTitle>Import Excel</DialogTitle>
+          <DialogTitle>Impor Excel</DialogTitle>
           <DialogDescription>
             Impor daftar pekerjaan dari berkas Excel menjadi dokumen RAB baru.
             Dokumen yang sudah ada tidak akan diubah.
@@ -420,7 +456,7 @@ export function ImportExcelDialog({
               compact
               action={
                 <ButtonLink href="/projects" variant="secondary" size="sm">
-                  Ke halaman Projects
+                  Ke halaman Proyek
                 </ButtonLink>
               }
             />
@@ -453,39 +489,45 @@ export function ImportExcelDialog({
               </div>
 
               <div className="grid gap-1.5">
-                <Label htmlFor="import-file">Berkas Excel</Label>
                 <label
                   htmlFor="import-file"
-                  className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-dashed border-border-strong bg-background/60 px-3 py-3 text-[13px] transition-colors hover:border-primary"
+                  className="flex cursor-pointer flex-col gap-1.5"
                 >
-                  <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
-                    {parsing ? (
-                      <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden />
-                    ) : (
-                      <Upload className="size-4 shrink-0" />
-                    )}
-                    <span className="truncate">
-                      {parsing
-                        ? "Membaca berkas…"
-                        : file
-                          ? file.name
-                          : "Pilih berkas .xlsx atau .xls"}
-                    </span>
+                  <span className="text-sm leading-none font-medium text-foreground select-none">
+                    Berkas Excel
                   </span>
-                  <span className="shrink-0 rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground">
-                    Pilih
+                  <span className="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border-strong bg-background/60 px-3 py-3 text-[13px] transition-colors hover:border-primary">
+                    <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+                      {parsing ? (
+                        <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden />
+                      ) : (
+                        <Upload className="size-4 shrink-0" />
+                      )}
+                      <span className="truncate" title={file ? file.name : undefined}>
+                        {parsing
+                          ? "Membaca berkas…"
+                          : file
+                            ? file.name
+                            : "Pilih berkas .xlsx"}
+                      </span>
+                    </span>
+                    <span className="shrink-0 rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground">
+                      Pilih
+                    </span>
                   </span>
                   <input
                     id="import-file"
                     type="file"
-                    accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                    accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                     className="sr-only"
-                    disabled={parsing}
+                    disabled={parsing || importing}
                     onChange={(event) => void handleFileChange(event.target.files?.[0] ?? null)}
                   />
                 </label>
                 <p className="text-xs text-muted-foreground">
-                  Maksimal {MAX_FILE_BYTES / 1024 / 1024} MB dan {MAX_SHEET_COUNT} sheet. Format .xlsx atau .xls.
+                  Maksimal {MAX_FILE_BYTES / 1024 / 1024} MB dan {MAX_SHEET_COUNT} sheet. Format .xlsx
+                  (Excel 2007+); berkas .xls akan ditolak oleh parser dan harus disimpan ulang
+                  sebagai .xlsx.
                 </p>
               </div>
 
@@ -580,8 +622,15 @@ export function ImportExcelDialog({
                     id="import-header"
                     type="number"
                     min={1}
-                    value={headerRow}
-                    onChange={(event) => applyHeaderRow(Number(event.target.value))}
+                    value={headerRowDraft}
+                    onChange={(event) => handleHeaderRowChange(event.target.value)}
+                    onBlur={commitHeaderRowDraft}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commitHeaderRowDraft();
+                      }
+                    }}
                   />
                   <p className="text-xs text-muted-foreground">
                     Baris judul di atas tabel tidak ikut diimpor.
@@ -672,9 +721,7 @@ export function ImportExcelDialog({
                         >
                           Baris
                         </th>
-                        {IMPORT_FIELDS.filter(
-                          (field) => mapping[field.key] !== null,
-                        ).map((field) => (
+                        {mappedFields.map((field) => (
                           <th
                             key={field.key}
                             scope="col"
@@ -689,7 +736,7 @@ export function ImportExcelDialog({
                       {previewRows.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={5}
+                            colSpan={mappedFields.length + 1}
                             className="px-2 py-3 text-center text-muted-foreground"
                           >
                             Tidak ada baris data setelah header.
@@ -701,12 +748,13 @@ export function ImportExcelDialog({
                             <td className="px-2 py-1.5 text-muted-foreground tabular-nums">
                               {row.rowNumber}
                             </td>
-                            {IMPORT_FIELDS.filter(
-                              (field) => mapping[field.key] !== null,
-                            ).map((field) => (
+                            {mappedFields.map((field) => (
                               <td
                                 key={field.key}
                                 className="max-w-[180px] truncate px-2 py-1.5 text-foreground"
+                                title={String(
+                                  row.values[mapping[field.key] as number] ?? "",
+                                )}
                               >
                                 <PreviewCell
                                   field={field.key}
@@ -819,7 +867,7 @@ export function ImportExcelDialog({
                     />
                     <span>
                       Saya mengerti data yang terpotong tidak diimpor dan ingin
-                      melanjutkan import.
+                      melanjutkan impor.
                     </span>
                   </label>
                 </div>
@@ -837,7 +885,9 @@ export function ImportExcelDialog({
                         className="flex items-center justify-between gap-3 py-0.5"
                         style={{ paddingLeft: (node.level - 1) * 14 }}
                       >
-                        <span className="truncate text-foreground">{node.label}</span>
+                        <span className="truncate text-foreground" title={node.label}>
+                          {node.label}
+                        </span>
                         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                           {node.itemCount} item · {formatIDRPrecise(node.subtotal)}
                         </span>
@@ -1023,7 +1073,11 @@ export function ImportExcelDialog({
         <DialogFooter className="shrink-0">
           {step === 1 ? (
             <>
-              <Button variant="secondary" onClick={() => onOpenChange(false)}>
+              <Button
+                variant="secondary"
+                onClick={() => handleDialogOpenChange(false)}
+                disabled={importing}
+              >
                 Batal
               </Button>
               <Button

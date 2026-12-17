@@ -17,7 +17,7 @@ import vm from "node:vm";
 const repoRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const rootRequire = createRequire(import.meta.url);
 const ts = rootRequire(path.join(repoRoot, "node_modules/typescript"));
-const XLSX = rootRequire(path.join(repoRoot, "node_modules/xlsx-js-style"));
+const ExcelJS = rootRequire(path.join(repoRoot, "node_modules/exceljs"));
 
 // Transpile TypeScript modules on the fly using the installed `typescript` package
 // so the test suite does not depend on Node 22.15+ `registerHooks` or native TS stripping.
@@ -97,14 +97,40 @@ const {
 
 const { buildRabWorkbook } = rabExcel;
 
-function makeMockExcelFile(workbook, name = "test.xlsx") {
-  const buffer = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
-  const bytes = new Uint8Array(buffer);
+function addSheet(workbook, name, rows) {
+  const worksheet = workbook.addWorksheet(name);
+  rows.forEach((row, rowIndex) => {
+    row.forEach((value, columnIndex) => {
+      if (value === null || value === undefined || value === "") return;
+      worksheet.getCell(rowIndex + 1, columnIndex + 1).value = value;
+    });
+  });
+  return worksheet;
+}
+
+function excelOutputToBytes(output) {
+  if (output instanceof ArrayBuffer) return new Uint8Array(output);
+  if (ArrayBuffer.isView(output)) {
+    return new Uint8Array(output.buffer, output.byteOffset, output.byteLength);
+  }
+  return new Uint8Array(output);
+}
+
+async function writeWorkbookBytes(workbook) {
+  return excelOutputToBytes(await workbook.xlsx.writeBuffer());
+}
+
+async function makeMockExcelFile(workbook, name = "test.xlsx") {
+  const bytes = await writeWorkbookBytes(workbook);
+  const arrayBuffer = bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  );
   return {
     name,
     size: bytes.byteLength,
     async arrayBuffer() {
-      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      return arrayBuffer.slice(0);
     },
   };
 }
@@ -414,8 +440,8 @@ test("override to item never silently imports zero when numeric fields are missi
 });
 
 test("end-to-end workbook: Excel numeric cells, ambiguous text locale switching, and formula error cells", async () => {
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet([
+  const wb = new ExcelJS.Workbook();
+  const ws = addSheet(wb, "RAB", [
     ["No", "Uraian Pekerjaan", "Volume", "Satuan", "Harga Satuan", "Jumlah Harga"],
     ["I", "PEKERJAAN STRUKTUR", null, null, null, null],
     [1, "Beton Numeric Cell", 1.234, "m3", 1000000, 1234000],
@@ -426,14 +452,13 @@ test("end-to-end workbook: Excel numeric cells, ambiguous text locale switching,
     [6, "Item Valid Setelah Error", 2, "m3", 500000, 1000000],
   ]);
 
-  // Inject real Excel formula error cells (including one without formatted `w`).
-  ws["C6"] = { t: "e", v: 0x07, w: "#DIV/0!" };
-  ws["C7"] = { t: "e", v: 0x17 };
-  ws["E7"] = { t: "e", v: 0x0f, w: "#VALUE!" };
-  ws["!ref"] = "A1:F8";
+  // Inject real Excel error cells: direct error object and formula cached
+  // error result (`{ formula, result: { error } }`).
+  ws.getCell("C6").value = { error: "#DIV/0!" };
+  ws.getCell("C7").value = { formula: "1/0", result: { error: "#REF!" } };
+  ws.getCell("E7").value = { error: "#VALUE!" };
 
-  XLSX.utils.book_append_sheet(wb, ws, "RAB");
-  const parsed = await parseWorkbookFile(makeMockExcelFile(wb));
+  const parsed = await parseWorkbookFile(await makeMockExcelFile(wb));
   const matrix = parsed.sheets["RAB"];
   const headerIdx = detectHeaderRow(matrix);
   const mapping = mapColumns(resolveHeader(matrix, headerIdx).labels);
@@ -497,26 +522,23 @@ test("end-to-end workbook: Excel numeric cells, ambiguous text locale switching,
   );
 });
 
-test("end-to-end workbook: offset !ref sheet preserves formula error cell positions", async () => {
-  const wb = XLSX.utils.book_new();
-  const ws = {
-    "!ref": "B3:E5",
-    B3: { t: "s", v: "Uraian Pekerjaan" },
-    C3: { t: "s", v: "Volume" },
-    D3: { t: "s", v: "Satuan" },
-    E3: { t: "s", v: "Harga Satuan" },
-    B4: { t: "s", v: "Item Error" },
-    C4: { t: "e", v: 0x07, w: "#DIV/0!" },
-    D4: { t: "s", v: "m3" },
-    E4: { t: "n", v: 100000 },
-    B5: { t: "s", v: "Item Valid" },
-    C5: { t: "n", v: 2.5 },
-    D5: { t: "s", v: "m3" },
-    E5: { t: "n", v: 100000 },
-  };
-  XLSX.utils.book_append_sheet(wb, ws, "Offset");
+test("end-to-end workbook: offset sheet range preserves formula error cell positions", async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Offset");
+  ws.getCell("B3").value = "Uraian Pekerjaan";
+  ws.getCell("C3").value = "Volume";
+  ws.getCell("D3").value = "Satuan";
+  ws.getCell("E3").value = "Harga Satuan";
+  ws.getCell("B4").value = "Item Error";
+  ws.getCell("C4").value = { error: "#DIV/0!" };
+  ws.getCell("D4").value = "m3";
+  ws.getCell("E4").value = 100000;
+  ws.getCell("B5").value = "Item Valid";
+  ws.getCell("C5").value = 2.5;
+  ws.getCell("D5").value = "m3";
+  ws.getCell("E5").value = 100000;
 
-  const parsed = await parseWorkbookFile(makeMockExcelFile(wb));
+  const parsed = await parseWorkbookFile(await makeMockExcelFile(wb));
   const matrix = parsed.sheets["Offset"];
   const mapping = mapColumns(resolveHeader(matrix, 0).labels);
   const plan = classifyImportMatrix(matrix, mapping, 0);
@@ -563,7 +585,7 @@ test("end-to-end round-trip: workbook exported by buildRabWorkbook imports clean
   };
 
   const wb = await buildRabWorkbook(detail);
-  const parsed = await parseWorkbookFile(makeMockExcelFile(wb, "export.xlsx"));
+  const parsed = await parseWorkbookFile(await makeMockExcelFile(wb, "export.xlsx"));
   const matrix = parsed.sheets["RAB"];
   const headerIdx = detectHeaderRow(matrix);
   const mapping = mapColumns(resolveHeader(matrix, headerIdx).labels);
@@ -743,8 +765,8 @@ test("field-aware reverse mixed conventions: Volume TEXT '1,500' (id-ID) + Unit 
 });
 
 test("ambiguous, invalid, negative, and formula-error subtotal/total values are never silently ignored", async () => {
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet([
+  const wb = new ExcelJS.Workbook();
+  const ws = addSheet(wb, "RAB", [
     ["No", "Uraian Pekerjaan", "Volume", "Satuan", "Harga Satuan", "Jumlah Harga"],
     ["I", "SEKSI 1", null, null, null, null],
     [1, "Item A", 1.5, "m3", 150000, 225000],
@@ -755,11 +777,11 @@ test("ambiguous, invalid, negative, and formula-error subtotal/total values are 
   ]);
 
   // Inject formula error in GRAND TOTAL Jumlah Harga cell (F7).
-  ws["F7"] = { t: "e", v: 0x17, w: "#REF!" };
-  ws["!ref"] = "A1:F7";
-  XLSX.utils.book_append_sheet(wb, ws, "RAB");
+  ws.getCell("F7").value = { formula: "1/0", result: { error: "#REF!" } };
 
-  const parsed = await parseWorkbookFile(makeMockExcelFile(wb, "subtotals.xlsx"));
+  const parsed = await parseWorkbookFile(
+    await makeMockExcelFile(wb, "subtotals.xlsx"),
+  );
   const matrix = parsed.sheets["RAB"];
   const mapping = mapColumns(resolveHeader(matrix, 0).labels);
 
@@ -1100,7 +1122,9 @@ test("buildRabWorkbook export/import round-trip with 0, 1, and 2 items", async (
       total: expectedTotal,
     });
 
-    const parsed = await parseWorkbookFile(makeMockExcelFile(wb, `export-${count}.xlsx`));
+    const parsed = await parseWorkbookFile(
+      await makeMockExcelFile(wb, `export-${count}.xlsx`),
+    );
     const matrix = parsed.sheets["RAB"];
     const headerIdx = detectHeaderRow(matrix);
     const mapping = mapColumns(resolveHeader(matrix, headerIdx).labels);
@@ -1121,8 +1145,9 @@ test("buildRabWorkbook export/import round-trip with 0, 1, and 2 items", async (
   }
 });
 
-test("parseWorkbookFile rejects unsupported extensions, spoofed magic bytes, and excessive sheets", async () => {
+test("parseWorkbookFile rejects unsupported extensions, legacy .xls, spoofed magic bytes, and excessive sheets", async () => {
   const csvBytes = new TextEncoder().encode("No,Uraian,Volume,Harga\n1,Beton,1,1000");
+  const oleBytes = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
   const makeRawFile = (name, bytes) => ({
     name,
     size: bytes.byteLength,
@@ -1130,6 +1155,12 @@ test("parseWorkbookFile rejects unsupported extensions, spoofed magic bytes, and
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     },
   });
+  const legacyXlsMessage =
+    "Format .xls lama tidak didukung; silakan simpan ulang file sebagai .xlsx terlebih dahulu.";
+
+  // `.xls` tetap diterima UI agar parseWorkbookFile dapat memberi pesan khusus.
+  assert.equal(excelImport.isSupportedExcelFileName("old.xls"), true);
+  assert.equal(excelImport.isSupportedExcelFileName("boq.csv"), false);
 
   await assert.rejects(
     parseWorkbookFile(makeRawFile("boq.csv", csvBytes)),
@@ -1137,22 +1168,38 @@ test("parseWorkbookFile rejects unsupported extensions, spoofed magic bytes, and
   );
 
   await assert.rejects(
+    parseWorkbookFile(makeRawFile("old.xls", oleBytes)),
+    (error) => {
+      assert.equal(error.message, legacyXlsMessage);
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    parseWorkbookFile(makeRawFile("old-renamed.xlsx", oleBytes)),
+    (error) => {
+      assert.equal(error.message, legacyXlsMessage);
+      return true;
+    },
+  );
+
+  await assert.rejects(
     parseWorkbookFile(makeRawFile("spoofed.xlsx", csvBytes)),
     /bukan format Excel/,
   );
 
-  const manySheets = XLSX.utils.book_new();
+  const manySheets = new ExcelJS.Workbook();
   for (let index = 1; index <= 26; index += 1) {
-    XLSX.utils.book_append_sheet(manySheets, XLSX.utils.aoa_to_sheet([["A"]]), `S${index}`);
+    addSheet(manySheets, `S${index}`, [["A"]]);
   }
   await assert.rejects(
-    parseWorkbookFile(makeMockExcelFile(manySheets, "many.xlsx")),
+    parseWorkbookFile(await makeMockExcelFile(manySheets, "many.xlsx")),
     /terlalu banyak sheet/i,
   );
 });
 
-test("sanitizeExcelText neutralizes formula injection in RAB Excel export and escapes sheet XML", async () => {
-  const { sanitizeExcelText, applySheetSetup } = rabExcel;
+test("sanitizeExcelText neutralizes formula injection in RAB Excel export and native sheet XML/print title", async () => {
+  const { sanitizeExcelText } = rabExcel;
   const { unzipSync, strFromU8 } = rootRequire(path.join(repoRoot, "node_modules/fflate"));
 
   assert.equal(sanitizeExcelText("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
@@ -1163,39 +1210,45 @@ test("sanitizeExcelText neutralizes formula injection in RAB Excel export and es
   assert.equal(sanitizeExcelText("—"), "—");
   assert.equal(sanitizeExcelText("Beton K-250"), "Beton K-250");
 
-  const wb = await buildRabWorkbook(
-    {
-      id: "rab-sec",
-      number: "RAB-2026-SEC",
-      title: "RAB Security",
-      projectId: "proj-sec",
-      projectName: "=HYPERLINK(\"https://evil.example\")",
-      client: "+Klien Formula",
-      location: "-Lokasi Formula",
-      date: "2026-11-22",
-      createdAt: "2026-11-22T00:00:00Z",
-      itemCount: 1,
-      total: 1000,
-      items: [
-        {
-          id: "sec-1",
-          description: "=1+1",
-          volume: 1,
-          unit: "@m2",
-          unitPrice: 1000,
-          groupName: "=GROUP",
-        },
-      ],
-    },
-    { name: "=PT Evil", address: "", phone: "", email: "", currency: "IDR" },
-  );
+  const detail = {
+    id: "rab-sec",
+    number: "RAB-2026-SEC",
+    title: "RAB Security",
+    projectId: "proj-sec",
+    projectName: "=HYPERLINK(\"https://evil.example\")",
+    client: "+Klien Formula",
+    location: "-Lokasi Formula",
+    date: "2026-11-22",
+    createdAt: "2026-11-22T00:00:00Z",
+    itemCount: 1,
+    total: 1000,
+    items: [
+      {
+        id: "sec-1",
+        description: "=1+1",
+        volume: 1,
+        unit: "@m2",
+        unitPrice: 1000,
+        groupName: "=GROUP",
+      },
+    ],
+  };
+  const profile = {
+    name: "=PT Evil",
+    address: "",
+    phone: "",
+    email: "",
+    currency: "IDR",
+  };
 
-  const sheet = wb.Sheets["RAB"];
-  const stringValues = Object.entries(sheet)
-    .filter(([key]) => !key.startsWith("!"))
-    .map(([, cell]) => cell)
-    .filter((cell) => cell && cell.t === "s")
-    .map((cell) => String(cell.v));
+  const wb = await buildRabWorkbook(detail, profile);
+  const worksheet = wb.worksheets[0];
+  const stringValues = [];
+  worksheet.eachRow({ includeEmpty: false }, (row) => {
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      if (typeof cell.value === "string") stringValues.push(cell.value);
+    });
+  });
 
   assert.ok(stringValues.includes("'=PT Evil"));
   assert.ok(stringValues.includes("'=HYPERLINK(\"https://evil.example\")"));
@@ -1205,15 +1258,35 @@ test("sanitizeExcelText neutralizes formula injection in RAB Excel export and es
   assert.ok(stringValues.includes("'=1+1"));
   assert.ok(stringValues.includes("'@m2"));
 
-  const raw = XLSX.write(wb, { bookType: "xlsx", type: "array" });
-  const patched = await applySheetSetup(raw, {
-    sheetName: "RAB & <Test>",
-    headerRow: 9,
-    firstTableRow: 10,
-  });
-  const unzipped = unzipSync(new Uint8Array(patched));
+  const buffer = await rabExcel.rabExcelBuffer(detail, profile);
+  assert.ok(buffer instanceof ArrayBuffer);
+  const unzipped = unzipSync(new Uint8Array(buffer));
+  const sheetXml = strFromU8(unzipped["xl/worksheets/sheet1.xml"]);
+  const header = rabExcel.buildRabExcelHeader(detail, profile);
+  assert.ok(
+    sheetXml.includes(
+      `<pane ySplit="${header.headerRow}" topLeftCell="A${header.firstTableRow}" activePane="bottomLeft" state="frozen"/>`,
+    ),
+  );
+  assert.ok(sheetXml.includes('paperSize="9"'));
+  assert.ok(sheetXml.includes('orientation="landscape"'));
+  assert.ok(sheetXml.includes('fitToWidth="1"'));
+  assert.ok(sheetXml.includes('fitToHeight="0"'));
   const workbookXml = strFromU8(unzipped["xl/workbook.xml"]);
-  assert.ok(workbookXml.includes("&apos;RAB &amp; &lt;Test&gt;&apos;!$9:$9"));
+  assert.ok(
+    workbookXml.includes(`&apos;RAB&apos;!$${header.headerRow}:$${header.headerRow}`),
+  );
+  assert.ok(workbookXml.includes('fullCalcOnLoad="1"'));
+
+  // Nama sheet dengan karakter khusus di-escape native oleh ExcelJS.
+  const specialWorkbook = new ExcelJS.Workbook();
+  const specialSheet = specialWorkbook.addWorksheet("RAB & <Test>");
+  specialSheet.pageSetup.printTitlesRow = "9:9";
+  const specialFiles = unzipSync(
+    excelOutputToBytes(await specialWorkbook.xlsx.writeBuffer()),
+  );
+  const specialWorkbookXml = strFromU8(specialFiles["xl/workbook.xml"]);
+  assert.ok(specialWorkbookXml.includes("&apos;RAB &amp; &lt;Test&gt;&apos;!$9:$9"));
 });
 
 test("H5 regression: group -> item_group without subgroup is promoted to subgroup in import, tree, and display", () => {
@@ -1347,15 +1420,13 @@ test("M9 regression: switching GROUP resets local sinceSubtotal scope", () => {
 
 test("M9 regression: parseWorkbookFile flags sheets exceeding row or column limits", async () => {
   const wideRow = Array.from({ length: 101 }, (_, index) => `C${index}`);
-  const wideWorkbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wideWorkbook, XLSX.utils.aoa_to_sheet([wideRow]), "Wide");
-  XLSX.utils.book_append_sheet(
-    wideWorkbook,
-    XLSX.utils.aoa_to_sheet([["A", "B"], [1, 2]]),
-    "Small",
-  );
+  const wideWorkbook = new ExcelJS.Workbook();
+  addSheet(wideWorkbook, "Wide", [wideRow]);
+  addSheet(wideWorkbook, "Small", [["A", "B"], [1, 2]]);
 
-  const parsedWide = await parseWorkbookFile(makeMockExcelFile(wideWorkbook, "wide.xlsx"));
+  const parsedWide = await parseWorkbookFile(
+    await makeMockExcelFile(wideWorkbook, "wide.xlsx"),
+  );
   assert.equal(parsedWide.sheetTruncated["Wide"], true);
   assert.equal(parsedWide.sheetTruncated["Small"], false);
   assert.ok(parsedWide.sheets["Wide"][0].length <= excelImport.MAX_SHEET_COLS);
@@ -1364,9 +1435,11 @@ test("M9 regression: parseWorkbookFile flags sheets exceeding row or column limi
     index,
     `row-${index}`,
   ]);
-  const tallWorkbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(tallWorkbook, XLSX.utils.aoa_to_sheet(tallRows), "Tall");
-  const parsedTall = await parseWorkbookFile(makeMockExcelFile(tallWorkbook, "tall.xlsx"));
+  const tallWorkbook = new ExcelJS.Workbook();
+  addSheet(tallWorkbook, "Tall", tallRows);
+  const parsedTall = await parseWorkbookFile(
+    await makeMockExcelFile(tallWorkbook, "tall.xlsx"),
+  );
   assert.equal(parsedTall.sheetTruncated["Tall"], true);
   assert.ok(parsedTall.sheets["Tall"].length <= excelImport.MAX_SHEET_ROWS);
 });
@@ -1404,19 +1477,26 @@ test("H4 regression: Excel SUM formulas chunk arguments to at most 250 per SUM",
     items,
   });
 
-  const sheet = wb.Sheets["RAB"];
-  const grandTotalAddress = Object.keys(sheet).find(
-    (address) =>
-      !address.startsWith("!") &&
-      sheet[address] &&
-      sheet[address].v === "GRAND TOTAL",
+  const worksheet = wb.worksheets[0];
+  let grandTotalRow = null;
+  worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (grandTotalRow !== null) return;
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      if (grandTotalRow === null && cell.value === "GRAND TOTAL") {
+        grandTotalRow = rowNumber;
+      }
+    });
+  });
+  assert.ok(grandTotalRow);
+  const formulaCell = worksheet.getCell(`F${grandTotalRow}`);
+  assert.ok(
+    formulaCell.value &&
+      typeof formulaCell.value === "object" &&
+      typeof formulaCell.value.formula === "string",
   );
-  assert.ok(grandTotalAddress);
-  const rowNumber = grandTotalAddress.match(/\d+/)[0];
-  const formulaCell = sheet[`F${rowNumber}`];
-  assert.ok(typeof formulaCell?.f === "string");
-  assert.ok(formulaCell.f.includes("+SUM("), "expected chunked grand total formula");
-  for (const call of formulaCell.f.match(/SUM\([^)]*\)/g) ?? []) {
+  const cellFormula = formulaCell.value.formula;
+  assert.ok(cellFormula.includes("+SUM("), "expected chunked grand total formula");
+  for (const call of cellFormula.match(/SUM\([^)]*\)/g) ?? []) {
     assert.ok(call.split(",").length <= 250);
   }
 });
@@ -1444,42 +1524,53 @@ test("M11/L7 regression: Excel formats avoid dangling decimals, headers show (Rp
     { name: "", address: "", phone: "", email: "", currency: "IDR" },
   );
 
-  const sheet = wb.Sheets["RAB"];
-  assert.ok(
-    Object.keys(sheet).some((address) => sheet[address]?.v === "Harga Satuan (Rp)"),
-  );
-  assert.ok(
-    Object.keys(sheet).some((address) => sheet[address]?.v === "Jumlah Harga (Rp)"),
-  );
+  const worksheet = wb.worksheets[0];
+  const values = [];
+  worksheet.eachRow({ includeEmpty: false }, (row) => {
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      values.push(cell.value);
+    });
+  });
+  assert.ok(values.includes("Harga Satuan (Rp)"));
+  assert.ok(values.includes("Jumlah Harga (Rp)"));
 
   const rowOf = (description) => {
-    const address = Object.keys(sheet).find(
-      (key) => !key.startsWith("!") && sheet[key]?.v === description,
-    );
-    assert.ok(address, `row for ${description} not found`);
-    return Number(address.match(/\d+/)[0]);
+    let foundRow = null;
+    worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+      if (foundRow !== null) return;
+      row.eachCell({ includeEmpty: false }, (cell) => {
+        if (foundRow === null && cell.value === description) foundRow = rowNumber;
+      });
+    });
+    assert.ok(foundRow !== null, `row for ${description} not found`);
+    return foundRow;
   };
 
   const integerRow = rowOf("Angka Bulat");
   const decimalRow = rowOf("Angka Pecahan");
   const invalidRow = rowOf("Angka Negatif");
 
-  assert.equal(sheet[`C${integerRow}`].z, "#,##0");
-  assert.equal(sheet[`E${integerRow}`].z, "#,##0");
-  assert.equal(sheet[`C${decimalRow}`].z, "#,##0.######");
-  assert.equal(sheet[`E${decimalRow}`].z, "#,##0.00");
+  assert.equal(worksheet.getCell(`C${integerRow}`).numFmt, "#,##0");
+  assert.equal(worksheet.getCell(`E${integerRow}`).numFmt, "#,##0");
+  assert.equal(worksheet.getCell(`C${decimalRow}`).numFmt, "#,##0.######");
+  assert.equal(worksheet.getCell(`E${decimalRow}`).numFmt, "#,##0.00");
 
   // Negative volume/price cells are sanitized to 0 instead of written raw.
-  assert.equal(sheet[`C${invalidRow}`].v, 0);
-  assert.equal(sheet[`E${invalidRow}`].v, 0);
-  assert.equal(sheet[`F${invalidRow}`].v, 0);
+  assert.equal(worksheet.getCell(`C${invalidRow}`).value, 0);
+  assert.equal(worksheet.getCell(`E${invalidRow}`).value, 0);
+  const invalidAmount = worksheet.getCell(`F${invalidRow}`).value;
+  assert.equal(typeof invalidAmount, "object");
+  assert.equal(invalidAmount.formula, `C${invalidRow}*E${invalidRow}`);
+  // ExcelJS menyimpan cached result 0 di XML tetapi menghilangkan properti
+  // `result` pada objek nilai in-memory (0 dianggap falsy oleh model baca).
+  assert.equal(invalidAmount.result ?? 0, 0);
 });
 
 test("L7 regression: comparison workbook merges the Proyek metadata row label across B:E", async () => {
   const comparisonExcel = loadTsModule(
     path.join(repoRoot, "src/lib/rab-compare-excel.ts"),
   );
-  const workbook = await comparisonExcel.buildComparisonWorkbook({
+  const input = {
     projectName: "Proyek Perbandingan",
     baseline: { title: "Acuan", number: "RAB-2026-A" },
     comparison: { title: "Pembanding", number: "RAB-2026-B" },
@@ -1494,12 +1585,28 @@ test("L7 regression: comparison workbook merges the Proyek metadata row label ac
       percent: null,
       direction: "same",
     },
-  });
-  const sheet = workbook.Sheets["Perbandingan"];
-  assert.ok(
-    sheet["!merges"].some(
-      (merge) =>
-        merge.s.r === 1 && merge.s.c === 1 && merge.e.r === 1 && merge.e.c === 4,
-    ),
-  );
+  };
+  const workbook = await comparisonExcel.buildComparisonWorkbook(input);
+  const worksheet = workbook.worksheets[0];
+  assert.equal(worksheet.name, "Perbandingan");
+  assert.ok(worksheet.model.merges.includes("B2:E2"));
+  assert.ok(worksheet.model.merges.includes("A1:E1"));
+  assert.ok(worksheet.model.merges.includes("B6:E6"));
+  assert.equal(worksheet.getCell("B2").value, "Proyek Perbandingan");
+  assert.equal(worksheet.getCell("A10").value, "Kelompok");
+  assert.equal(worksheet.getCell("E10").value, "Selisih %");
+  assert.equal(worksheet.getCell("B7").numFmt, "#,##0");
+  assert.equal(worksheet.getCell("B8").numFmt, '"Rp" #,##0.00');
+  assert.equal(worksheet.getCell("E8").value, "—");
+
+  const buffer = await comparisonExcel.comparisonExcelBuffer(input);
+  assert.ok(buffer instanceof ArrayBuffer);
+  const loaded = new ExcelJS.Workbook();
+  await loaded.xlsx.load(buffer);
+  const loadedSheet = loaded.worksheets[0];
+  assert.equal(loadedSheet.views[0].state, "frozen");
+  assert.equal(loadedSheet.views[0].ySplit, 10);
+  assert.equal(loadedSheet.views[0].topLeftCell, "A11");
+  assert.equal(loadedSheet.pageSetup.orientation, "landscape");
+  assert.equal(loadedSheet.pageSetup.printTitlesRow, "10:10");
 });

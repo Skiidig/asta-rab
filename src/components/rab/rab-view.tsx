@@ -48,7 +48,7 @@ export function RabView() {
           <>
             <Button variant="secondary" onClick={() => setImportOpen(true)}>
               <FileUp />
-              Import Excel
+              Impor Excel
             </Button>
             <Button onClick={() => setCreateOpen(true)}>
               <Plus />
@@ -82,7 +82,6 @@ export function RabView() {
             <SummaryItem
               label="Total estimasi"
               value={formatIDRMoney(documents.reduce((sum, d) => sum + d.total, 0))}
-              className="col-span-2 border-t border-border sm:col-span-1 sm:border-t-0"
             />
           </div>
 
@@ -97,7 +96,10 @@ export function RabView() {
                 aria-label="Cari dokumen RAB"
               />
             </div>
-            <p className="text-[13px] text-muted-foreground" aria-live="polite">
+            <p
+              className="text-[13px] text-muted-foreground tabular-nums"
+              aria-live="polite"
+            >
               {filtered.length} dokumen · {formatIDRMoney(filteredTotal)}
             </p>
           </div>

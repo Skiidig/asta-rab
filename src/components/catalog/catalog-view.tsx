@@ -158,7 +158,7 @@ export function CatalogView() {
                 </SelectContent>
               </Select>
             </div>
-            <p className="text-[13px] text-muted-foreground" aria-live="polite">
+            <p className="text-[13px] text-muted-foreground tabular-nums" aria-live="polite">
               {filtered.length} dari {items.length} item
             </p>
           </div>
@@ -209,11 +209,17 @@ export function CatalogView() {
                   {filtered.map((item) => (
                     <TableRow key={item.id}>
                       <TableCell className="max-w-[320px]">
-                        <span className="block truncate font-medium text-foreground">
+                        <span
+                          className="block truncate font-medium text-foreground"
+                          title={item.name}
+                        >
                           {item.name}
                         </span>
                         {item.description ? (
-                          <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                          <span
+                            className="mt-0.5 block truncate text-xs text-muted-foreground"
+                            title={item.description}
+                          >
                             {item.description}
                           </span>
                         ) : null}
@@ -284,7 +290,7 @@ export function CatalogView() {
           </>
         }
         confirmLabel="Hapus item"
-        onConfirm={() => void handleDelete()}
+        onConfirm={handleDelete}
       />
     </div>
   );

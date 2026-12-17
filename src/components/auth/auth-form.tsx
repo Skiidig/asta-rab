@@ -35,6 +35,9 @@ const COPY: Record<
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
 
+type FieldName = "email" | "password" | "confirmPassword";
+type FieldErrors = Partial<Record<FieldName, string>>;
+
 /** Formulir masuk dan daftar. Satu komponen agar gayanya identik. */
 export function AuthForm({ mode }: { mode: AuthMode }) {
   const router = useRouter();
@@ -43,11 +46,22 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const copy = COPY[mode];
+
+  function clearFieldError(field: FieldName) {
+    setFieldErrors((current) => {
+      if (!current[field]) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+    setError(null);
+  }
 
   // Sudah masuk → jangan tampilkan halaman masuk lagi.
   useEffect(() => {
@@ -58,20 +72,24 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
     event.preventDefault();
 
     const trimmedEmail = email.trim();
+    const nextErrors: FieldErrors = {};
 
     if (!EMAIL_PATTERN.test(trimmedEmail)) {
-      setError("Format email tidak valid.");
-      return;
+      nextErrors.email = "Format email tidak valid.";
     }
     if (password.length < MIN_PASSWORD_LENGTH) {
-      setError(`Password minimal ${MIN_PASSWORD_LENGTH} karakter.`);
-      return;
+      nextErrors.password = `Password minimal ${MIN_PASSWORD_LENGTH} karakter.`;
     }
     if (mode === "register" && password !== confirmPassword) {
-      setError("Konfirmasi password tidak sama.");
+      nextErrors.confirmPassword = "Konfirmasi password tidak sama.";
+    }
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      setError(null);
       return;
     }
 
+    setFieldErrors({});
     setSaving(true);
     setError(null);
     setInfo(null);
@@ -143,13 +161,25 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
                 value={email}
                 onChange={(event) => {
                   setEmail(event.target.value);
-                  setError(null);
+                  clearFieldError("email");
                 }}
                 placeholder="nama@perusahaan.co.id"
-                aria-invalid={error ? true : undefined}
+                aria-invalid={fieldErrors.email ? true : undefined}
+                aria-describedby={
+                  fieldErrors.email ? "auth-email-error" : undefined
+                }
                 disabled={saving}
                 required
               />
+              {fieldErrors.email ? (
+                <p
+                  id="auth-email-error"
+                  role="alert"
+                  className="text-xs text-danger"
+                >
+                  {fieldErrors.email}
+                </p>
+              ) : null}
             </div>
 
             <div className="grid gap-1.5">
@@ -164,13 +194,25 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
                 value={password}
                 onChange={(event) => {
                   setPassword(event.target.value);
-                  setError(null);
+                  clearFieldError("password");
                 }}
                 placeholder={`Minimal ${MIN_PASSWORD_LENGTH} karakter`}
-                aria-invalid={error ? true : undefined}
+                aria-invalid={fieldErrors.password ? true : undefined}
+                aria-describedby={
+                  fieldErrors.password ? "auth-password-error" : undefined
+                }
                 disabled={saving}
                 required
               />
+              {fieldErrors.password ? (
+                <p
+                  id="auth-password-error"
+                  role="alert"
+                  className="text-xs text-danger"
+                >
+                  {fieldErrors.password}
+                </p>
+              ) : null}
             </div>
 
             {mode === "register" ? (
@@ -184,18 +226,33 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
                   value={confirmPassword}
                   onChange={(event) => {
                     setConfirmPassword(event.target.value);
-                    setError(null);
+                    clearFieldError("confirmPassword");
                   }}
                   placeholder="Ketik ulang password"
-                  aria-invalid={error ? true : undefined}
+                  aria-invalid={fieldErrors.confirmPassword ? true : undefined}
+                  aria-describedby={
+                    fieldErrors.confirmPassword
+                      ? "auth-confirm-error"
+                      : undefined
+                  }
                   disabled={saving}
                   required
                 />
+                {fieldErrors.confirmPassword ? (
+                  <p
+                    id="auth-confirm-error"
+                    role="alert"
+                    className="text-xs text-danger"
+                  >
+                    {fieldErrors.confirmPassword}
+                  </p>
+                ) : null}
               </div>
             ) : null}
 
             {error ? (
               <p
+                id="auth-form-error"
                 role="alert"
                 className="flex items-start gap-2 rounded-lg border border-danger-border bg-danger-soft px-3 py-2 text-[13px] leading-relaxed text-danger"
               >

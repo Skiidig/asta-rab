@@ -6,7 +6,7 @@ import { useRabPdfExport } from "@/hooks/use-rab-pdf-export";
 import { Button } from "@/components/ui/button";
 
 /**
- * Tombol "Export PDF" untuk dokumen RAB yang sedang dibuka.
+ * Tombol "Ekspor PDF" untuk dokumen RAB yang sedang dibuka.
  *
  * Selama PDF disusun tombol dinonaktifkan dan menampilkan status, sehingga
  * pengguna tidak bisa memicu beberapa unduhan sekaligus.
@@ -30,7 +30,7 @@ export function ExportRabButton({
       aria-busy={exporting}
     >
       {exporting ? <Loader2 className="animate-spin" /> : <Download />}
-      {exporting ? "Menyiapkan PDF…" : "Export PDF"}
+      {exporting ? "Menyiapkan PDF…" : "Ekspor PDF"}
     </Button>
   );
 }

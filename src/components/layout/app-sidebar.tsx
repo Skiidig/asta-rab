@@ -24,7 +24,7 @@ function NavLink({
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] font-medium transition-colors outline-none",
+        "group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar",
         active
           ? "bg-sidebar-active text-sidebar-active-foreground"
           : "text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-active-foreground",
@@ -88,7 +88,7 @@ export function AppSidebar({
         </ul>
       </nav>
 
-      <div className="shrink-0 px-5 pb-4 text-[11px] text-sidebar-muted">
+      <div className="shrink-0 px-5 pb-4 text-[11px] text-sidebar-muted tabular-nums">
         RAB Mini v{APP_VERSION}
       </div>
     </aside>

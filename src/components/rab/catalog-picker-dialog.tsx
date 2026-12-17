@@ -26,26 +26,40 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useCatalog } from "@/hooks/use-catalog";
 import { catalogCategoryOptions, filterCatalogItems } from "@/lib/catalog";
 import { formatIDRMoney } from "@/lib/format";
+import type { HierarchyContext } from "@/lib/rab-hierarchy";
 import type { CatalogItem } from "@/types";
+
+interface PlacementOption {
+  id: string;
+  label: string;
+  context: HierarchyContext;
+}
 
 /**
  * Dialog pemilih item katalog untuk editor RAB.
  *
  * Item yang dipilih dikembalikan lewat `onPick`; pemanggil yang menyalin nama,
  * satuan, dan harga ke baris RAB (snapshot) — dialog ini tidak menulis data.
+ * Kelompok tujuan dipilih eksplisit bila dokumen memiliki hierarki.
  */
 export function CatalogPickerDialog({
   open,
   onOpenChange,
   onPick,
+  groups = [],
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onPick: (item: CatalogItem) => void;
+  onPick: (item: CatalogItem, context?: HierarchyContext) => void;
+  groups?: PlacementOption[];
 }) {
   const { items, status, error, refresh } = useCatalog();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
+  const [placement, setPlacement] = useState(() => groups[0]?.id ?? "");
+  const [placementError, setPlacementError] = useState<string | null>(null);
+  const selectedPlacement =
+    groups.find((group) => group.id === placement) ?? null;
 
   const categories = useMemo(() => catalogCategoryOptions(items), [items]);
   const filtered = useMemo(
@@ -98,6 +112,41 @@ export function CatalogPickerDialog({
               </SelectContent>
             </Select>
           </div>
+
+          {groups.length > 0 ? (
+            <div className="grid gap-1.5">
+              <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                Kelompok tujuan
+              </p>
+              <Select
+                items={groups.map((group) => ({
+                  value: group.id,
+                  label: group.label,
+                }))}
+                value={selectedPlacement ? selectedPlacement.id : ""}
+                onValueChange={(value) => {
+                  setPlacement((value as string) ?? "");
+                  setPlacementError(null);
+                }}
+              >
+                <SelectTrigger aria-label="Kelompok tujuan penambahan katalog">
+                  <SelectValue placeholder="Pilih kelompok" />
+                </SelectTrigger>
+                <SelectContent>
+                  {groups.map((group) => (
+                    <SelectItem key={group.id} value={group.id}>
+                      {group.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {placementError ? (
+                <p className="text-xs text-danger" role="alert">
+                  {placementError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         <div className="max-h-[46vh] overflow-y-auto px-3 py-3">
@@ -158,11 +207,22 @@ export function CatalogPickerDialog({
                 <li key={item.id}>
                   <button
                     type="button"
-                    onClick={() => onPick(item)}
+                    onClick={() => {
+                      if (groups.length > 0 && !selectedPlacement) {
+                        setPlacementError(
+                          "Pilih kelompok tujuan sebelum menambahkan item katalog.",
+                        );
+                        return;
+                      }
+                      onPick(item, selectedPlacement?.context);
+                    }}
                     className="flex w-full items-start justify-between gap-3 rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:border-border hover:bg-background focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 focus-visible:outline-none"
                   >
                     <span className="min-w-0">
-                      <span className="block truncate text-[13px] font-medium text-foreground">
+                      <span
+                        className="block truncate text-[13px] font-medium text-foreground"
+                        title={item.name}
+                      >
                         {item.name}
                       </span>
                       <span className="mt-0.5 block text-xs text-muted-foreground">

@@ -1,12 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import {
   Copy,
   Download,
-  Eye,
   FileText,
+  Loader2,
   MoreHorizontal,
   Pencil,
   Trash2,
@@ -43,11 +43,16 @@ function DocumentActions({ document }: { document: RabDocument }) {
   const { exportPdf, exportingId } = useRabPdfExport();
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [duplicating, setDuplicating] = useState(false);
+  const duplicatingRef = useRef(false);
 
   const exporting = exportingId === document.id;
   const editorHref = `/rab/${document.id}`;
 
   async function handleDuplicate() {
+    if (duplicatingRef.current) return;
+    duplicatingRef.current = true;
+    setDuplicating(true);
     try {
       const copy = await duplicateDocument(document.id);
       toast.success("Dokumen diduplikasi", {
@@ -57,6 +62,9 @@ function DocumentActions({ document }: { document: RabDocument }) {
       toast.error("Gagal menduplikasi dokumen", {
         description: toErrorMessage(caught),
       });
+    } finally {
+      duplicatingRef.current = false;
+      setDuplicating(false);
     }
   }
 
@@ -87,10 +95,6 @@ function DocumentActions({ document }: { document: RabDocument }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-52">
           <DropdownMenuItem render={<Link href={editorHref} />}>
-            <Eye />
-            Lihat dokumen
-          </DropdownMenuItem>
-          <DropdownMenuItem render={<Link href={editorHref} />}>
             <Pencil />
             Edit RAB
           </DropdownMenuItem>
@@ -98,9 +102,15 @@ function DocumentActions({ document }: { document: RabDocument }) {
             <FileText />
             Edit informasi
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => void handleDuplicate()}>
-            <Copy />
-            Duplikat
+          <DropdownMenuItem
+            disabled={duplicating}
+            onClick={() => {
+              if (duplicating) return;
+              void handleDuplicate();
+            }}
+          >
+            {duplicating ? <Loader2 className="animate-spin" /> : <Copy />}
+            {duplicating ? "Menduplikasi…" : "Duplikat"}
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={exporting}
@@ -140,7 +150,7 @@ function DocumentActions({ document }: { document: RabDocument }) {
           </>
         }
         confirmLabel="Hapus dokumen"
-        onConfirm={() => void handleDelete()}
+        onConfirm={handleDelete}
       />
     </>
   );
@@ -188,6 +198,7 @@ export function RabTable({
                   <div className="min-w-0">
                     <Link
                       href={`/rab/${document.id}`}
+                      title={document.title}
                       className="block truncate font-medium text-foreground hover:text-primary"
                     >
                       {document.title}
@@ -198,7 +209,10 @@ export function RabTable({
                   </div>
                 </div>
               </TableCell>
-              <TableCell className="max-w-[220px] truncate text-muted-foreground">
+              <TableCell
+                className="max-w-[220px] truncate text-muted-foreground"
+                title={document.projectName || "—"}
+              >
                 {document.projectName || "—"}
               </TableCell>
               <TableCell className="whitespace-nowrap text-muted-foreground">

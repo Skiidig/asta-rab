@@ -34,7 +34,7 @@ export function DocumentHeader({
   document: RabDocumentDetail;
   title: string;
   onTitleChange: (title: string) => void;
-  /** Membuka dialog duplikasi dokumen. */
+  /** Membuka dialog duplikat dokumen. */
   onDuplicate?: () => void;
   /** Membuka dialog perbandingan dengan dokumen lain di proyek yang sama. */
   onCompare?: () => void;
@@ -44,8 +44,9 @@ export function DocumentHeader({
 
   function commit() {
     const next = draft.trim();
-    onTitleChange(next.length > 0 ? next : title);
-    setDraft(next.length > 0 ? next : title);
+    const resolved = next.length > 0 ? next : title;
+    if (resolved !== title) onTitleChange(resolved);
+    setDraft(resolved);
     setEditing(false);
   }
 
@@ -117,7 +118,7 @@ export function DocumentHeader({
             {onDuplicate ? (
               <Button variant="outline" size="sm" onClick={onDuplicate}>
                 <Copy />
-                Duplikasi
+                Duplikat
               </Button>
             ) : null}
             <ExportRabButton documentId={document.id} />

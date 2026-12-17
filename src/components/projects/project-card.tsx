@@ -26,19 +26,34 @@ export function ProjectCard({ project }: { project: Project }) {
 
       <dl className="mt-4 space-y-1.5 text-[13px]">
         <div className="flex items-start gap-2 text-muted-foreground">
-          <MapPin className="mt-0.5 size-3.5 shrink-0" strokeWidth={1.8} />
+          <MapPin
+            aria-hidden
+            className="mt-0.5 size-3.5 shrink-0"
+            strokeWidth={1.8}
+          />
+          <dt className="sr-only">Lokasi</dt>
           <dd className="line-clamp-1">{project.location || "—"}</dd>
         </div>
         <div className="flex items-center gap-2 text-muted-foreground">
-          <CalendarDays className="size-3.5 shrink-0" strokeWidth={1.8} />
-          <dd>
+          <CalendarDays
+            aria-hidden
+            className="size-3.5 shrink-0"
+            strokeWidth={1.8}
+          />
+          <dt className="sr-only">Tanggal mulai</dt>
+          <dd className="tabular-nums">
             Mulai{" "}
             {project.startDate ? formatDate(project.startDate) : "belum diisi"}
           </dd>
         </div>
         <div className="flex items-center gap-2 text-muted-foreground">
-          <FileText className="size-3.5 shrink-0" strokeWidth={1.8} />
-          <dd>{project.documentCount} dokumen RAB</dd>
+          <FileText
+            aria-hidden
+            className="size-3.5 shrink-0"
+            strokeWidth={1.8}
+          />
+          <dt className="sr-only">Jumlah dokumen RAB</dt>
+          <dd className="tabular-nums">{project.documentCount} dokumen RAB</dd>
         </div>
       </dl>
 

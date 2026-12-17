@@ -11,7 +11,7 @@ import { toErrorMessage } from "@/lib/errors";
 import { downloadRabExcel, rabExcelFileName } from "@/lib/rab-excel";
 
 /**
- * Tombol "Export Excel" untuk dokumen RAB yang sedang dibuka.
+ * Tombol "Ekspor Excel" untuk dokumen RAB yang sedang dibuka.
  *
  * Selama berkas disusun tombol dinonaktifkan agar tidak memicu unduhan ganda.
  */
@@ -77,7 +77,7 @@ export function ExportExcelButton({
       aria-busy={exporting}
     >
       {exporting ? <Loader2 className="animate-spin" /> : <FileSpreadsheet />}
-      {exporting ? "Menyiapkan Excel…" : "Export Excel"}
+      {exporting ? "Menyiapkan Excel…" : "Ekspor Excel"}
     </Button>
   );
 }

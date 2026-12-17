@@ -1,3 +1,5 @@
+import type { Cell as ExcelCell, Worksheet } from "exceljs";
+
 import { RAB_UNITS, calculateItemAmount } from "./rab-calc";
 import { effectiveHierarchyPath } from "./rab-hierarchy";
 import type { RabUnit } from "../types";
@@ -1638,7 +1640,7 @@ export function detectWorkbookMetadata(
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Membaca berkas (SheetJS dimuat dinamis)                                   */
+/*  Membaca berkas (ExcelJS dimuat dinamis)                                   */
 /* -------------------------------------------------------------------------- */
 
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -1647,26 +1649,38 @@ export const MAX_SHEET_COLS = 100;
 export const MAX_SHEET_COUNT = 25;
 
 const SUPPORTED_EXCEL_EXTENSION = /\.(xlsx|xls)$/i;
+const LEGACY_XLS_EXTENSION = /\.xls$/i;
+const LEGACY_XLS_UNSUPPORTED_MESSAGE =
+  "Format .xls lama tidak didukung; silakan simpan ulang file sebagai .xlsx terlebih dahulu.";
 
 /** Validasi ekstensi berkas Excel yang didukung (`.xlsx` / `.xls`). */
 export function isSupportedExcelFileName(fileName: string): boolean {
   return SUPPORTED_EXCEL_EXTENSION.test(fileName.trim());
 }
 
-/** Cek magic bytes `.xlsx` (ZIP: PK\x03\x04) atau `.xls` (OLE2: D0 CF 11 E0). */
-export function hasValidExcelMagicBytes(bytes: Uint8Array): boolean {
+function hasZipMagicBytes(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 4) return false;
-  const isZip =
+  return (
     bytes[0] === 0x50 &&
     bytes[1] === 0x4b &&
     bytes[2] === 0x03 &&
-    bytes[3] === 0x04;
-  const isOle =
+    bytes[3] === 0x04
+  );
+}
+
+function hasOleMagicBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 4) return false;
+  return (
     bytes[0] === 0xd0 &&
     bytes[1] === 0xcf &&
     bytes[2] === 0x11 &&
-    bytes[3] === 0xe0;
-  return isZip || isOle;
+    bytes[3] === 0xe0
+  );
+}
+
+/** Cek magic bytes `.xlsx` (ZIP: PK\x03\x04). */
+export function hasValidExcelMagicBytes(bytes: Uint8Array): boolean {
+  return hasZipMagicBytes(bytes);
 }
 
 export interface ParsedWorkbook {
@@ -1676,52 +1690,173 @@ export interface ParsedWorkbook {
   sheetTruncated: Record<string, boolean>;
 }
 
-interface XlsxModule {
-  read: (data: ArrayBuffer | Uint8Array, options?: Record<string, unknown>) => {
-    SheetNames: string[];
-    Sheets: Record<string, unknown>;
-  };
-  utils: {
-    sheet_to_json: <T>(sheet: unknown, options: Record<string, unknown>) => T[];
-    decode_range: (range: string) => {
-      s: { r: number; c: number };
-      e: { r: number; c: number };
-    };
-    decode_cell: (address: string) => { r: number; c: number };
-  };
+type ExcelJsModule = typeof import("exceljs");
+
+/**
+ * Muat ExcelJS secara dinamis agar tidak membebani bundle awal. Modul CJS
+ * dapat datang sebagai `.default` atau namespace langsung tergantung bundler.
+ */
+async function loadExcelJs(): Promise<ExcelJsModule> {
+  const loaded = await import("exceljs");
+  const candidate = (loaded as unknown as { default?: ExcelJsModule }).default;
+  if (candidate && typeof candidate.Workbook === "function") return candidate;
+  return loaded as unknown as ExcelJsModule;
 }
 
-const EXCEL_ERROR_CODES: Record<number, string> = {
-  0x00: "#NULL!",
-  0x07: "#DIV/0!",
-  0x0f: "#VALUE!",
-  0x17: "#REF!",
-  0x1d: "#NAME?",
-  0x24: "#NUM!",
-  0x2a: "#N/A",
-};
-
-function formatExcelErrorCell(cell: { w?: unknown; v?: unknown }): string {
-  if (typeof cell.w === "string" && cell.w.trim() !== "") return cell.w.trim();
-  if (typeof cell.v === "number" && cell.v in EXCEL_ERROR_CODES) {
-    return EXCEL_ERROR_CODES[cell.v];
+function formatExcelErrorText(error: unknown): string {
+  if (typeof error === "string") {
+    const text = error.trim();
+    return text || "#ERROR!";
+  }
+  if (typeof error === "number") {
+    const legacyCodes: Record<number, string> = {
+      0x00: "#NULL!",
+      0x07: "#DIV/0!",
+      0x0f: "#VALUE!",
+      0x17: "#REF!",
+      0x1d: "#NAME?",
+      0x24: "#NUM!",
+      0x2a: "#N/A",
+    };
+    return legacyCodes[error] ?? "#ERROR!";
   }
   return "#ERROR!";
 }
 
-async function loadXlsx(): Promise<XlsxModule> {
-  const loaded = await import("xlsx-js-style");
-  const candidate = (loaded as unknown as { default?: XlsxModule }).default;
-  if (candidate && typeof candidate.read === "function") return candidate;
-  return loaded as unknown as XlsxModule;
+/**
+ * Ubah nilai sel ExcelJS menjadi nilai matriks polos: sel error rumus
+ * (`{ error: "#DIV/0!" }`) dan hasil formula error (`{ formula, result }`)
+ * dipertahankan sebagai teks error agar baris bermasalah tidak dianggap kosong.
+ */
+function normalizeExcelCellValue(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+
+  if (typeof value === "object") {
+    if (value instanceof Date) return value.toISOString();
+
+    if ("error" in value) {
+      return formatExcelErrorText((value as { error?: unknown }).error);
+    }
+
+    if ("richText" in value) {
+      const richText = (value as { richText?: unknown }).richText;
+      if (Array.isArray(richText)) {
+        return richText
+          .map((part) => {
+            if (part && typeof part === "object" && "text" in part) {
+              return String((part as { text?: unknown }).text ?? "");
+            }
+            return "";
+          })
+          .join("");
+      }
+    }
+
+    if ("hyperlink" in value && "text" in value) {
+      return String((value as { text?: unknown }).text ?? "");
+    }
+
+    if ("formula" in value || "sharedFormula" in value) {
+      return normalizeExcelCellValue((value as { result?: unknown }).result);
+    }
+  }
+
+  return value;
 }
 
-/** Baca berkas Excel (.xlsx/.xls) menjadi matriks per sheet. */
+function normalizeExcelCell(cell: ExcelCell): unknown {
+  const value = cell.value;
+  if (
+    value &&
+    typeof value === "object" &&
+    ("formula" in value || "sharedFormula" in value)
+  ) {
+    const formulaValue = value as { result?: unknown };
+    // ExcelJS menghilangkan `result` bernilai 0 dari `cell.value` tetapi masih
+    // menyimpannya di `cell.model.result`; pulihkan agar angka 0 tidak hilang.
+    const result =
+      formulaValue.result !== undefined ? formulaValue.result : cell.model?.result;
+    return normalizeExcelCellValue(result);
+  }
+  return normalizeExcelCellValue(value);
+}
+
+function isMergedSlaveCell(cell: {
+  isMerged?: boolean;
+  address?: string;
+  master?: { address?: string };
+}): boolean {
+  return Boolean(
+    cell.isMerged &&
+      cell.master?.address &&
+      cell.master.address !== cell.address,
+  );
+}
+
+/**
+ * Baca satu worksheet ExcelJS menjadi matriks 2D (maksimal MAX_SHEET_ROWS ×
+ * MAX_SHEET_COLS) yang berjangkar pada sudut kiri-atas rentang data terpakai.
+ * Sel kosong menjadi `null`; sel gabungan non-master dilewati agar nilainya
+ * tidak terduplikasi ke kolom lain.
+ */
+function readWorksheetMatrix(worksheet: Worksheet): {
+  matrix: unknown[][];
+  truncated: boolean;
+} {
+  let minRow = Number.POSITIVE_INFINITY;
+  let maxRow = 0;
+  let minCol = Number.POSITIVE_INFINITY;
+  let maxCol = 0;
+
+  worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+      if (isMergedSlaveCell(cell)) return;
+      const value = normalizeExcelCell(cell);
+      if (value === null || value === undefined) return;
+      if (rowNumber < minRow) minRow = rowNumber;
+      if (rowNumber > maxRow) maxRow = rowNumber;
+      if (colNumber < minCol) minCol = colNumber;
+      if (colNumber > maxCol) maxCol = colNumber;
+    });
+  });
+
+  if (maxRow === 0 || maxCol === 0) {
+    return { matrix: [], truncated: false };
+  }
+
+  const rowSpan = maxRow - minRow + 1;
+  const colSpan = maxCol - minCol + 1;
+  const truncated = rowSpan > MAX_SHEET_ROWS || colSpan > MAX_SHEET_COLS;
+  const rowCount = Math.min(rowSpan, MAX_SHEET_ROWS);
+  const colCount = Math.min(colSpan, MAX_SHEET_COLS);
+  const matrix: unknown[][] = Array.from({ length: rowCount }, () =>
+    Array<unknown>(colCount).fill(null),
+  );
+
+  worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (rowNumber < minRow || rowNumber >= minRow + rowCount) return;
+    row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+      if (isMergedSlaveCell(cell)) return;
+      if (colNumber < minCol || colNumber >= minCol + colCount) return;
+      const value = normalizeExcelCell(cell);
+      if (value === null || value === undefined) return;
+      matrix[rowNumber - minRow][colNumber - minCol] = value;
+    });
+  });
+
+  return { matrix, truncated };
+}
+
+/** Baca berkas Excel (.xlsx) menjadi matriks per sheet. */
 export async function parseWorkbookFile(file: File): Promise<ParsedWorkbook> {
   if (!isSupportedExcelFileName(file.name)) {
     throw new Error(
       "Format berkas tidak didukung. Pilih berkas Excel berformat .xlsx atau .xls.",
     );
+  }
+
+  if (LEGACY_XLS_EXTENSION.test(file.name.trim())) {
+    throw new Error(LEGACY_XLS_UNSUPPORTED_MESSAGE);
   }
 
   if (file.size > MAX_FILE_BYTES) {
@@ -1732,107 +1867,49 @@ export async function parseWorkbookFile(file: File): Promise<ParsedWorkbook> {
 
   const buffer = await file.arrayBuffer();
   const bytes = new Uint8Array(buffer);
+  if (hasOleMagicBytes(bytes)) {
+    throw new Error(LEGACY_XLS_UNSUPPORTED_MESSAGE);
+  }
   if (!hasValidExcelMagicBytes(bytes)) {
-    throw new Error(
-      "Isi berkas bukan format Excel .xlsx atau .xls yang valid.",
-    );
+    throw new Error("Isi berkas bukan format Excel .xlsx yang valid.");
   }
 
-  const XLSX = await loadXlsx();
-
-  let workbook: { SheetNames: string[]; Sheets: Record<string, unknown> };
+  const ExcelJS = await loadExcelJs();
+  const workbook = new ExcelJS.Workbook();
   try {
-    workbook = XLSX.read(buffer, {
-      type: "array",
-      cellDates: false,
-      sheetRows: MAX_SHEET_ROWS,
-    });
+    await workbook.xlsx.load(buffer);
   } catch {
     throw new Error(
-      "Berkas tidak dapat dibaca. Pastikan formatnya .xlsx atau .xls dan tidak rusak.",
+      "Berkas tidak dapat dibaca. Pastikan formatnya .xlsx dan tidak rusak.",
     );
   }
 
-  if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+  const worksheets = workbook.worksheets;
+  if (!worksheets || worksheets.length === 0) {
     throw new Error("Berkas tidak memiliki sheet data.");
   }
 
-  if (workbook.SheetNames.length > MAX_SHEET_COUNT) {
+  if (worksheets.length > MAX_SHEET_COUNT) {
     throw new Error(
-      `Berkas memiliki terlalu banyak sheet (${workbook.SheetNames.length}). Maksimal ${MAX_SHEET_COUNT} sheet.`,
+      `Berkas memiliki terlalu banyak sheet (${worksheets.length}). Maksimal ${MAX_SHEET_COUNT} sheet.`,
     );
   }
 
   const sheets: Record<string, unknown[][]> = {};
   const sheetTruncated: Record<string, boolean> = {};
+  const sheetNames: string[] = [];
   let hasData = false;
 
-  for (const name of workbook.SheetNames) {
-    const worksheet = workbook.Sheets[name] as Record<string, unknown> | undefined;
-    const ref = worksheet && typeof worksheet["!ref"] === "string" ? worksheet["!ref"] : null;
-    // `sheetRows` menyimpan rentang asli pada `!fullref`; dipakai untuk
-    // mendeteksi sheet yang datanya terpotong batas baris/kolom.
-    const fullRef =
-      worksheet && typeof worksheet["!fullref"] === "string"
-        ? worksheet["!fullref"]
-        : ref;
-    const decodedRange = ref ? XLSX.utils.decode_range(ref) : null;
-    const fullRange = fullRef ? XLSX.utils.decode_range(fullRef) : null;
-    const clampedRange = decodedRange
-      ? {
-          s: { r: decodedRange.s.r, c: decodedRange.s.c },
-          e: {
-            r: Math.min(decodedRange.e.r, decodedRange.s.r + MAX_SHEET_ROWS - 1),
-            c: Math.min(decodedRange.e.c, decodedRange.s.c + MAX_SHEET_COLS - 1),
-          },
-        }
-      : null;
-    sheetTruncated[name] = Boolean(
-      fullRange &&
-        (fullRange.e.r - fullRange.s.r + 1 > MAX_SHEET_ROWS ||
-          fullRange.e.c - fullRange.s.c + 1 > MAX_SHEET_COLS),
-    );
-
-    const matrix = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
-      header: 1,
-      raw: true,
-      defval: null,
-      blankrows: true,
-      ...(clampedRange ? { range: clampedRange } : {}),
-    });
-    const limited = matrix.slice(0, MAX_SHEET_ROWS);
-    if (matrix.length > MAX_SHEET_ROWS) sheetTruncated[name] = true;
-
-    // `sheet_to_json(..., { raw: true })` mengubah sel error rumus (`t: "e"`,
-    // mis. #DIV/0!, #REF!, #VALUE!) menjadi `null`. Pulihkan teks errornya agar
-    // baris bermasalah tetap terdeteksi sebagai invalid, bukan kosong.
-    if (worksheet && clampedRange) {
-      for (const [address, rawCell] of Object.entries(worksheet)) {
-        if (address.startsWith("!")) continue;
-        const cell = rawCell as { t?: unknown; v?: unknown; w?: unknown } | null;
-        if (!cell || cell.t !== "e") continue;
-        const pos = XLSX.utils.decode_cell(address);
-        const rowIndex = pos.r - clampedRange.s.r;
-        const colIndex = pos.c - clampedRange.s.c;
-        if (
-          rowIndex < 0 ||
-          rowIndex >= limited.length ||
-          colIndex < 0 ||
-          colIndex >= MAX_SHEET_COLS
-        ) {
-          continue;
-        }
-        const targetRow = limited[rowIndex];
-        if (!targetRow) continue;
-        targetRow[colIndex] = formatExcelErrorCell(cell);
-      }
-    }
-
-    sheets[name] = limited;
+  for (const worksheet of worksheets) {
+    const name = worksheet.name;
+    sheetNames.push(name);
+    const { matrix, truncated } = readWorksheetMatrix(worksheet);
+    sheetTruncated[name] = truncated;
+    sheets[name] = matrix;
 
     if (
       !hasData &&
-      limited.some((row) =>
+      matrix.some((row) =>
         row.some(
           (cell) => cell !== null && cell !== undefined && String(cell).trim() !== "",
         ),
@@ -1848,5 +1925,5 @@ export async function parseWorkbookFile(file: File): Promise<ParsedWorkbook> {
     );
   }
 
-  return { sheetNames: workbook.SheetNames, sheets, sheetTruncated };
+  return { sheetNames, sheets, sheetTruncated };
 }

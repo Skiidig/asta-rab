@@ -163,7 +163,7 @@ export function AhspView() {
                 </SelectContent>
               </Select>
             </div>
-            <p className="text-[13px] text-muted-foreground" aria-live="polite">
+            <p className="text-[13px] text-muted-foreground tabular-nums" aria-live="polite">
               {filtered.length} dari {analyses.length} analisis
             </p>
           </div>
@@ -222,11 +222,12 @@ export function AhspView() {
                         <ButtonLink
                           href={`/ahsp/${analysis.id}`}
                           variant="link"
+                          title={analysis.name}
                           className="block h-auto max-w-full truncate p-0 text-left font-medium"
                         >
                           {analysis.name}
                         </ButtonLink>
-                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                        <span className="mt-0.5 block text-xs text-muted-foreground tabular-nums">
                           {analysis.components.length} komponen
                           {analysis.description ? ` · ${analysis.description}` : ""}
                         </span>
@@ -297,7 +298,7 @@ export function AhspView() {
           </>
         }
         confirmLabel="Hapus analisis"
-        onConfirm={() => void handleDelete()}
+        onConfirm={handleDelete}
       />
     </div>
   );

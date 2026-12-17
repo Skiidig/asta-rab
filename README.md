@@ -32,10 +32,10 @@ Every project, RAB document, line item, price catalog entry, and unit price anal
 - **Ordered autosave & safe recovery:** Optimistic inline edits are debounced per row and serialized through an in-memory save queue (`src/lib/save-queue.ts`) with client-generated UUIDs for idempotent item creation retries, lifecycle flush on page hide, and explicit retry recovery on network errors.
 
 ### Hardened Excel Import & Formula-Preserving Export
-- **Import from `.xlsx` / `.xls`:** Detects single- and two-row headers, maps common Indonesian and English column aliases automatically, preserves hierarchical group headings, and previews validation results before creating a new RAB document (existing documents are never overwritten).
+- **Import from `.xlsx`:** Detects single- and two-row headers, maps common Indonesian and English column aliases automatically, preserves hierarchical group headings, and previews validation results before creating a new RAB document (existing documents are never overwritten). Legacy `.xls` files are rejected with a clear prompt to resave them as `.xlsx`.
 - **Strict, field-aware numeric parsing:** Reads native Excel numeric cells directly and allows independent text-locale selection (`Auto (strict)`, `Indonesian`, `International`) for **Volume** vs. **Price & Amount** columns — preventing silent misreads on mixed conventions such as volume `"1.500"` (`1.5`) paired with price `"150.000"` (`150,000`).
 - **Partial-import safety guard:** Flags formula errors (`#DIV/0!`, `#REF!`, `#VALUE!`), negative values, amount-only rows, and subtotal discrepancies; requires explicit user confirmation when valid and invalid rows appear together.
-- **Styled Excel export:** Generates formatted `.xlsx` workbooks (`xlsx-js-style`) with numeric cells, live row formulas (`=Volume*UnitPrice`), `SUM(...)` totals, and optional company letterhead.
+- **Styled Excel export:** Generates formatted `.xlsx` workbooks (`exceljs`) with numeric cells, live row formulas (`=Volume*UnitPrice`), chunked `SUM(...)` totals, native freeze panes and print setup, and optional company letterhead.
 
 ### Print-Ready A4 PDF Export
 - **Dynamic client-side generation:** Uses `jsPDF` + `jspdf-autotable` loaded via dynamic `import()` so PDF libraries stay out of the main application bundle.
@@ -82,7 +82,7 @@ All screenshots below were captured from a local instance running against isolat
 | Language | TypeScript 5 |
 | UI & Styling | React 19, Tailwind CSS v4, [Base UI](https://base-ui.com) primitives, Lucide Icons, Sonner |
 | Backend & Auth | [Supabase](https://supabase.com) (`@supabase/supabase-js`) — Postgres, Email Auth, Row Level Security |
-| Document Export / Import | `jspdf`, `jspdf-autotable`, `xlsx-js-style` |
+| Document Export / Import | `jspdf`, `jspdf-autotable`, `exceljs` |
 | Testing & Quality | Node.js built-in test runner (`node:test`), ESLint 9, TypeScript compiler (`tsc`) |
 | Hosting | Vercel |
 
@@ -270,8 +270,8 @@ RAB Mini deploys as a standard Next.js application (currently hosted on **Vercel
 
 - **In-memory autosave queue:** Pending edits live in browser memory (`SaveQueue`). A sudden browser crash, forced tab kill, or prolonged offline disconnect before requests settle can drop unacknowledged edits. Persistent per-account local replay with server-side revision checks is a planned future architectural improvement.
 - **Non-atomic Excel import cleanup:** Importing an Excel file creates the RAB document and then inserts work items in batches from the client. If an item batch fails mid-way, the app performs best-effort cleanup to delete the new document; if cleanup also fails (e.g., lost connection), an empty or partial document may remain and require manual deletion.
-- **Excel hidden rows/columns:** `xlsx-js-style` does not expose hidden row/column visibility metadata, so hidden rows in source spreadsheets are read along with visible rows.
-- **Import limits:** Excel uploads are capped at 5 MB, 1,000 imported items per document, and 5,000 scanned rows per worksheet.
+- **Excel hidden rows/columns:** The importer reads rows in source spreadsheets along with visible rows; hidden rows/columns are not skipped.
+- **Import limits:** Excel uploads are capped at 5 MB, 25 sheets, 1,000 imported items per document, and 5,000 scanned rows × 100 columns per worksheet. Legacy `.xls` (BIFF8) files are not supported and must be resaved as `.xlsx`.
 - **No bundled official AHSP coefficients:** By design, RAB Mini does not ship pre-filled SNI or government AHSP coefficients; users enter and maintain their own coefficients and unit prices.
 
 ---
@@ -281,7 +281,7 @@ RAB Mini deploys as a standard Next.js application (currently hosted on **Vercel
 - **Frameworks & UI:** [Next.js](https://nextjs.org), [React](https://react.dev), [Tailwind CSS](https://tailwindcss.com), [Base UI](https://base-ui.com), [Lucide Icons](https://lucide.dev), [Sonner](https://sonner.emilkowal.ski)
 - **Typography:** [Geist & Geist Mono](https://vercel.com/font) loaded via `next/font/google`
 - **Backend:** [Supabase](https://supabase.com) (`@supabase/supabase-js`)
-- **PDF & Excel:** [jsPDF](https://github.com/parallax/jsPDF), [jsPDF-AutoTable](https://github.com/simonbengtsson/jsPDF-AutoTable), [xlsx-js-style](https://github.com/gitbrent/xlsx-js-style)
+- **PDF & Excel:** [jsPDF](https://github.com/parallax/jsPDF), [jsPDF-AutoTable](https://github.com/simonbengtsson/jsPDF-AutoTable), [ExcelJS](https://github.com/exceljs/exceljs)
 - **Branding Assets:** Astaworks logo and favicon assets in `src/assets/branding/` and `src/app/` belong to the repository owner.
 
 ---

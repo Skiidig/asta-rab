@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronsUpDown, LogOut, Settings, UserRound } from "lucide-react";
+import { ChevronsUpDown, LogOut, Settings } from "lucide-react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/providers/auth-provider";
@@ -43,7 +43,7 @@ export function UserMenu() {
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label="Menu akun"
-        className="flex items-center gap-2.5 rounded-lg py-1 pr-1.5 pl-1 transition-colors outline-none hover:bg-foreground/[0.04] data-[popup-open]:bg-foreground/[0.04]"
+        className="flex items-center gap-2.5 rounded-lg py-1 pr-1.5 pl-1 transition-colors outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface data-[popup-open]:bg-foreground/[0.04]"
       >
         <span className="flex size-8 items-center justify-center rounded-full bg-primary-soft text-[11px] font-semibold text-primary ring-1 ring-primary/10">
           {getInitials(displayName)}
@@ -69,10 +69,6 @@ export function UserMenu() {
           </span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuItem render={<Link href="/settings" />}>
-          <UserRound />
-          Profil saya
-        </DropdownMenuItem>
         <DropdownMenuItem render={<Link href="/settings" />}>
           <Settings />
           Pengaturan

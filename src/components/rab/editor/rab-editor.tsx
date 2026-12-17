@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { BookOpen, Calculator, ClipboardList, Plus } from "lucide-react";
+import { BookOpen, Calculator, ClipboardList, Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
 
 import { useSetHeaderOverride } from "@/components/layout/header-override";
@@ -54,7 +54,10 @@ export function RabEditor({ documentId }: { documentId: string }) {
   const [ahspPickerOpen, setAhspPickerOpen] = useState(false);
   const [duplicateOpen, setDuplicateOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [addingManual, setAddingManual] = useState(false);
+  const [pendingFocusItemId, setPendingFocusItemId] = useState<string | null>(null);
   const addingRef = useRef(false);
+  const handleAutoFocusHandled = useCallback(() => setPendingFocusItemId(null), []);
   const router = useRouter();
   // Perubahan judul terakhir; ditunggu sebelum dialog duplikasi dibuka agar
   // judul salinan berasal dari judul sumber yang sudah tersimpan.
@@ -72,7 +75,7 @@ export function RabEditor({ documentId }: { documentId: string }) {
 
   // Satu pilihan per kemunculan GROUP; label berulang mendapat id/anchor
   // berbeda agar penempatan tidak digabung berdasarkan nama.
-  const ahspPlacementGroups = useMemo(
+  const placementGroups = useMemo(
     () => buildGroupPlacementOptions(items),
     [items],
   );
@@ -98,11 +101,10 @@ export function RabEditor({ documentId }: { documentId: string }) {
   const addWhileIdle = useCallback(
     async (buildPreset: () => WorkItemPreset) => {
       // Tahan klik berikutnya tanpa menunggu render ulang.
-      if (addingRef.current) return false;
+      if (addingRef.current) return null;
       addingRef.current = true;
       try {
-        await addWorkItem(documentId, buildPreset());
-        return true;
+        return await addWorkItem(documentId, buildPreset());
       } finally {
         addingRef.current = false;
       }
@@ -117,8 +119,12 @@ export function RabEditor({ documentId }: { documentId: string }) {
    */
   const handleAddItem = useCallback(
     async (context?: HierarchyContext) => {
+      const wasEmpty = itemsRef.current.length === 0;
       try {
-        await addWhileIdle(() => buildAddItemPlacement(itemsRef.current, context));
+        const created = await addWhileIdle(() =>
+          buildAddItemPlacement(itemsRef.current, context),
+        );
+        if (created && wasEmpty) setPendingFocusItemId(created.id);
       } catch (caught) {
         toast.error("Gagal menambah pekerjaan", {
           description: toErrorMessage(caught),
@@ -127,6 +133,16 @@ export function RabEditor({ documentId }: { documentId: string }) {
     },
     [addWhileIdle],
   );
+
+  async function handleAddFromEmpty() {
+    if (addingManual) return;
+    setAddingManual(true);
+    try {
+      await handleAddItem();
+    } finally {
+      setAddingManual(false);
+    }
+  }
 
   if (!document) {
     // The document may simply not be loaded yet; avoid flashing a "not found"
@@ -167,15 +183,20 @@ export function RabEditor({ documentId }: { documentId: string }) {
    * Nama, satuan, dan harga disalin ke baris RAB (snapshot); volume dimulai dari
    * 1 dan bisa langsung diubah pengguna.
    */
-  async function handlePickFromCatalog(item: CatalogItem) {
+  async function handlePickFromCatalog(
+    item: CatalogItem,
+    context?: HierarchyContext,
+  ) {
+    const wasEmpty = itemsRef.current.length === 0;
     try {
-      // Item dari katalog ikut konteks kelompok terakhir agar tidak jatuh di
-      // luar hierarki dokumen.
+      // Item dari katalog mengikuti kelompok yang dipilih (atau konteks
+      // kelompok terakhir) agar tidak jatuh di luar hierarki dokumen.
       const added = await addWhileIdle(() => ({
         ...catalogItemToWorkItemPreset(item),
-        ...buildAddItemPlacement(items),
+        ...buildAddItemPlacement(itemsRef.current, context),
       }));
       if (!added) return;
+      if (wasEmpty) setPendingFocusItemId(added.id);
       setPickerOpen(false);
       toast.success("Item ditambahkan dari katalog", {
         description: `${item.name} · ${item.unit}`,
@@ -197,12 +218,14 @@ export function RabEditor({ documentId }: { documentId: string }) {
     analysis: AhspAnalysisDetail,
     context?: HierarchyContext,
   ) {
+    const wasEmpty = itemsRef.current.length === 0;
     try {
       const added = await addWhileIdle(() => ({
         ...ahspAnalysisToWorkItemPreset(analysis),
-        ...buildAddItemPlacement(items, context),
+        ...buildAddItemPlacement(itemsRef.current, context),
       }));
       if (!added) return;
+      if (wasEmpty) setPendingFocusItemId(added.id);
       setAhspPickerOpen(false);
       toast.success("Pekerjaan ditambahkan dari AHSP", {
         description: `${analysis.name} · per ${analysis.unit}`,
@@ -244,7 +267,7 @@ export function RabEditor({ documentId }: { documentId: string }) {
               Isi volume dan harga satuan — jumlah harga dan total dihitung otomatis.
             </p>
           </div>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground tabular-nums">
             {filledCount} dari {items.length} pekerjaan terisi uraian
           </p>
         </div>
@@ -256,9 +279,17 @@ export function RabEditor({ documentId }: { documentId: string }) {
               title="Belum ada pekerjaan"
               description="Tambahkan pekerjaan pertama untuk mulai menyusun RAB."
               action={
-                <Button onClick={() => void handleAddItem()}>
-                  <Plus />
-                  Tambah Pekerjaan
+                <Button
+                  onClick={() => void handleAddFromEmpty()}
+                  disabled={addingManual}
+                  aria-busy={addingManual || undefined}
+                >
+                  {addingManual ? (
+                    <Loader2 className="animate-spin" aria-hidden />
+                  ) : (
+                    <Plus />
+                  )}
+                  {addingManual ? "Menambahkan…" : "Tambah Pekerjaan"}
                 </Button>
               }
               secondaryAction={
@@ -281,9 +312,11 @@ export function RabEditor({ documentId }: { documentId: string }) {
             total={total}
             onChangeItem={handleChangeItem}
             onRemoveItem={handleRemoveItem}
-            onAddItem={(context) => void handleAddItem(context)}
+            onAddItem={handleAddItem}
             onAddFromCatalog={() => setPickerOpen(true)}
             onAddFromAhsp={() => setAhspPickerOpen(true)}
+            autoFocusItemId={pendingFocusItemId}
+            onAutoFocusHandled={handleAutoFocusHandled}
           />
         )}
       </section>
@@ -295,7 +328,8 @@ export function RabEditor({ documentId }: { documentId: string }) {
         <CatalogPickerDialog
           open={pickerOpen}
           onOpenChange={setPickerOpen}
-          onPick={(item) => void handlePickFromCatalog(item)}
+          groups={placementGroups}
+          onPick={(item, context) => void handlePickFromCatalog(item, context)}
         />
       ) : null}
 
@@ -303,7 +337,7 @@ export function RabEditor({ documentId }: { documentId: string }) {
         <AhspPickerDialog
           open={ahspPickerOpen}
           onOpenChange={setAhspPickerOpen}
-          groups={ahspPlacementGroups}
+          groups={placementGroups}
           onPick={(analysis, context) =>
             void handlePickFromAhsp(analysis, context)
           }
@@ -348,8 +382,8 @@ export function RabEditor({ documentId }: { documentId: string }) {
           </>
         }
         confirmLabel="Hapus pekerjaan"
-        onConfirm={() => {
-          if (pendingDelete) void removeItem(pendingDelete);
+        onConfirm={async () => {
+          if (pendingDelete) await removeItem(pendingDelete);
         }}
       />
     </div>

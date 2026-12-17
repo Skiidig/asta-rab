@@ -3,6 +3,7 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -13,13 +14,13 @@ import {
   Calculator,
   ChevronDown,
   ChevronRight,
+  Loader2,
   Plus,
-  Search,
   Trash2,
-  X,
 } from "lucide-react";
 
 import { NumberInput } from "@/components/rab/editor/number-input";
+import { SearchInput } from "@/components/shared/search-input";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -85,6 +86,8 @@ function UnitSelect({
     >
       <SelectTrigger
         aria-label={`Satuan baris ${index}`}
+        data-unit-trigger="true"
+        data-unit-open={open ? "true" : "false"}
         className="h-9 border-transparent bg-transparent px-2 text-[13px] shadow-none hover:border-border"
       >
         <SelectValue />
@@ -133,7 +136,10 @@ const ItemRowView = memo(function ItemRowView({
   const missingDescription = item.description.trim().length === 0;
 
   return (
-    <tr className="group border-b border-border transition-colors hover:bg-background/50 focus-within:bg-background/50">
+    <tr
+      data-item-id={item.id}
+      className="group border-b border-border transition-colors hover:bg-background/50 focus-within:bg-background/50"
+    >
       <td className="px-3 py-1.5 text-[13px] text-muted-foreground tabular-nums">
         {number}
       </td>
@@ -141,6 +147,7 @@ const ItemRowView = memo(function ItemRowView({
       <td className="px-3 py-1.5">
         <input
           type="text"
+          data-description-input="true"
           value={item.description}
           onChange={(event) =>
             onChangeItem(item.id, { description: event.target.value })
@@ -153,7 +160,7 @@ const ItemRowView = memo(function ItemRowView({
           className={cn(
             "h-9 w-full rounded-md border border-transparent bg-transparent px-2 text-[13px] text-foreground outline-none transition-colors",
             "hover:border-border focus-visible:border-primary focus-visible:bg-surface focus-visible:ring-2 focus-visible:ring-primary/20",
-            "placeholder:text-muted-foreground/60",
+            "placeholder:text-muted-foreground/80",
             missingDescription &&
               "border-warning-border bg-warning-soft focus-visible:border-warning focus-visible:ring-warning/30",
           )}
@@ -196,6 +203,7 @@ const ItemRowView = memo(function ItemRowView({
         <Button
           variant="ghost"
           size="icon-sm"
+          tabIndex={-1}
           onClick={() => onRemoveItem(item.id)}
           aria-label={`Hapus baris ${number}: ${item.description || "tanpa uraian"}`}
           className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
@@ -234,6 +242,8 @@ function HeadingRowView({
   canToggle,
   onToggle,
   onAdd,
+  adding,
+  addDisabled,
 }: {
   row: HeadingRow;
   /** Ringkasan hanya untuk heading GROUP (depth 0). */
@@ -242,7 +252,11 @@ function HeadingRowView({
   /** Lipat dinonaktifkan selama pencarian. */
   canToggle: boolean;
   onToggle?: (key: string) => void;
-  onAdd: (context: HierarchyContext) => void;
+  onAdd: (context: HierarchyContext, headingKey: string) => void | Promise<void>;
+  /** Tombol "+" heading ini sedang menambah item. */
+  adding?: boolean;
+  /** Tahan klik tambah ganda selama proses tambah lain berjalan. */
+  addDisabled?: boolean;
 }) {
   const isGroup = row.depth === 0;
 
@@ -252,7 +266,7 @@ function HeadingRowView({
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <span className="min-w-0 break-words">{row.label}</span>
           {isGroup && meta ? (
-            <span className="text-[11px] font-normal whitespace-nowrap text-muted-foreground">
+            <span className="text-[11px] font-normal whitespace-nowrap text-muted-foreground tabular-nums">
               {meta.itemCount} item · {formatIDRMoney(meta.total)}
             </span>
           ) : null}
@@ -285,12 +299,18 @@ function HeadingRowView({
           <Button
             variant="ghost"
             size="icon-sm"
-            onClick={() => onAdd(row.context)}
+            onClick={() => void onAdd(row.context, row.key)}
+            disabled={addDisabled}
+            aria-busy={adding || undefined}
             aria-label={`Tambah item di ${row.label}`}
             title={`Tambah item di ${row.label}`}
             className="text-muted-foreground hover:bg-primary-soft hover:text-primary"
           >
-            <Plus className="size-4" />
+            {adding ? (
+              <Loader2 className="size-4 animate-spin" aria-hidden />
+            ) : (
+              <Plus className="size-4" />
+            )}
           </Button>
         </div>
       </td>
@@ -335,25 +355,34 @@ export function WorkItemsTable({
   onAddItem,
   onAddFromCatalog,
   onAddFromAhsp,
+  autoFocusItemId,
+  onAutoFocusHandled,
 }: {
   items: RabWorkItem[];
   total: number;
   onChangeItem: (id: string, patch: Partial<RabWorkItem>) => void;
   onRemoveItem: (id: string) => void;
   /** `context` diisi saat tombol "+" pada heading diklik. */
-  onAddItem: (context?: HierarchyContext) => void;
+  onAddItem: (context?: HierarchyContext) => void | Promise<void>;
   /** Bila diisi, tampilkan tombol untuk menambah item dari Katalog Harga. */
   onAddFromCatalog?: () => void;
   /** Bila diisi, tampilkan tombol untuk menambah item dari AHSP. */
   onAddFromAhsp?: () => void;
+  /** Item yang baru dibuat saat tabel pertama kali tampil (mis. dari empty state). */
+  autoFocusItemId?: string | null;
+  onAutoFocusHandled?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
+  const [addingTarget, setAddingTarget] = useState<string | null>(null);
   const [collapseState, setCollapseState] = useState<CollapseState>({
     signature: "",
     collapsed: new Set<string>(),
   });
   const tableRef = useRef<HTMLDivElement | null>(null);
+  const addingRef = useRef(false);
+  const previousItemIdsRef = useRef<Set<string> | null>(null);
+  const itemIds = useMemo(() => items.map((item) => item.id), [items]);
 
   /**
    * Selesaikan edit yang sedang berjalan sebelum melipat, agar draft input
@@ -398,6 +427,41 @@ export function WorkItemsTable({
   const collapsedKeys = collapseView.collapsedKeys;
   const rows = collapseView.rows;
 
+  /**
+   * Setelah item baru masuk, gulir barisnya ke viewport dan fokuskan input
+   * uraian. Hanya ID yang benar-benar baru yang memicu ini, sehingga edit
+   * biasa (item lama berubah nilai) tidak merebut fokus pengguna.
+   */
+  useEffect(() => {
+    const previous = previousItemIdsRef.current;
+    previousItemIdsRef.current = new Set(itemIds);
+
+    let targetId: string | undefined;
+    if (previous) {
+      const added = itemIds.filter((id) => !previous.has(id));
+      if (added.length > 0) targetId = added[added.length - 1];
+    }
+
+    const hasAutoFocus = Boolean(
+      autoFocusItemId && itemIds.includes(autoFocusItemId),
+    );
+    if (!targetId && hasAutoFocus) targetId = autoFocusItemId ?? undefined;
+    if (hasAutoFocus) onAutoFocusHandled?.();
+    if (!targetId) return;
+
+    const container = tableRef.current;
+    if (!container) return;
+    const row = Array.from(
+      container.querySelectorAll<HTMLTableRowElement>("tr[data-item-id]"),
+    ).find((entry) => entry.dataset.itemId === targetId);
+    if (!row) return;
+
+    row.scrollIntoView?.({ block: "nearest" });
+    row
+      .querySelector<HTMLInputElement>('input[data-description-input="true"]')
+      ?.focus();
+  }, [itemIds, autoFocusItemId, onAutoFocusHandled]);
+
   const clearSearch = useCallback(() => setQuery(""), []);
   const handleFocusItem = useCallback((id: string) => setFocusedItemId(id), []);
   const handleBlurItem = useCallback((id: string) => {
@@ -432,47 +496,119 @@ export function WorkItemsTable({
     setCollapseState({ signature: structureSignature, collapsed: new Set() });
   }, [commitActiveInput, structureSignature]);
 
+  const runAdd = useCallback(
+    async (target: string, context?: HierarchyContext) => {
+      if (addingRef.current) return;
+      if (query) setQuery("");
+      addingRef.current = true;
+      setAddingTarget(target);
+      try {
+        await onAddItem(context);
+      } catch {
+        // Induk menampilkan toast kegagalan.
+      } finally {
+        addingRef.current = false;
+        setAddingTarget(null);
+      }
+    },
+    [onAddItem, query],
+  );
+
   const handleAddFromHeading = useCallback(
-    (context: HierarchyContext) => onAddItem(context),
-    [onAddItem],
+    async (context: HierarchyContext, headingKey: string) => {
+      if (addingRef.current) return;
+
+      // Cari identitas GROUP utama yang menaungi heading ini agar grup yang
+      // sedang terlipat otomatis terbuka sebelum item baru ditambahkan.
+      let groupId = identityByKey.get(headingKey);
+      if (!groupId) {
+        const index = displayRows.findIndex(
+          (row) => row.kind === "heading" && row.key === headingKey,
+        );
+        for (let cursor = index; cursor >= 0; cursor -= 1) {
+          const row = displayRows[cursor];
+          if (row.kind === "heading" && row.depth === 0) {
+            groupId = identityByKey.get(row.key);
+            break;
+          }
+          if (row.kind === "subtotal" && row.depth === 0) break;
+        }
+      }
+
+      const rootGroupId = groupId;
+      if (rootGroupId) {
+        commitActiveInput();
+        setCollapseState((current) => {
+          if (current.signature !== structureSignature) return current;
+          if (!current.collapsed.has(rootGroupId)) return current;
+          const next = new Set(current.collapsed);
+          next.delete(rootGroupId);
+          return { signature: structureSignature, collapsed: next };
+        });
+      }
+      await runAdd(`heading:${headingKey}`, context);
+    },
+    [commitActiveInput, displayRows, identityByKey, runAdd, structureSignature],
   );
 
   /**
-   * Navigasi gaya spreadsheet: panah atas/bawah memindahkan fokus ke kolom
-   * yang sama pada baris item berikutnya. Baris heading/subtotal tanpa input di
-   * kolom itu dilewati, dan pemicu Select dibiarkan agar menu satuan tetap
-   * memakai panahnya sendiri.
+   * Navigasi gaya spreadsheet:
+   * - panah atas/bawah memindahkan fokus ke kolom yang sama pada baris item
+   *   sebelumnya/berikutnya, termasuk pemicu satuan saat Select tertutup;
+   * - Enter/Shift+Enter pada input teks pindah ke baris bawah/atas.
+   * Saat popup Select terbuka, panah dibiarkan ditangani Select itu sendiri.
    */
   const handleTableKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       if (event.altKey || event.ctrlKey || event.metaKey) return;
 
       const target = event.target;
-      if (!(target instanceof HTMLInputElement)) return;
+      if (!(target instanceof HTMLElement)) return;
+
+      const unitTrigger = target.closest<HTMLElement>("[data-unit-trigger='true']");
+      if (unitTrigger?.dataset.unitOpen === "true") return;
+
+      const isInput = target instanceof HTMLInputElement;
+      const isUnitTrigger = unitTrigger !== null;
+      if (!isInput && !isUnitTrigger) return;
 
       const row = target.closest("tr");
       const cell = target.closest("td");
       if (!row || !cell) return;
+      if (row.closest("[role='dialog']")) return;
 
       const body = row.parentElement;
       if (!(body instanceof HTMLTableSectionElement)) return;
+
+      let step: number;
+      if (event.key === "ArrowDown") {
+        step = 1;
+      } else if (event.key === "ArrowUp") {
+        step = -1;
+      } else if (event.key === "Enter") {
+        if (!isInput || event.nativeEvent.isComposing) return;
+        step = event.shiftKey ? -1 : 1;
+      } else {
+        return;
+      }
 
       const rows = Array.from(body.rows);
       const startIndex = rows.indexOf(row);
       const cellIndex = Array.from(row.cells).indexOf(cell);
       if (startIndex < 0 || cellIndex < 0) return;
 
-      const step = event.key === "ArrowDown" ? 1 : -1;
       for (
         let index = startIndex + step;
         index >= 0 && index < rows.length;
         index += step
       ) {
-        const nextInput = rows[index].cells[cellIndex]?.querySelector("input");
-        if (nextInput) {
+        const nextControl = rows[index].cells[cellIndex]?.querySelector<HTMLElement>(
+          "input, [data-unit-trigger='true']",
+        );
+        if (nextControl) {
           event.preventDefault();
-          nextInput.focus();
+          if (isUnitTrigger) event.stopPropagation();
+          nextControl.focus();
           return;
         }
       }
@@ -483,36 +619,21 @@ export function WorkItemsTable({
   return (
     <div
       ref={tableRef}
-      onKeyDown={handleTableKeyDown}
+      onKeyDownCapture={handleTableKeyDown}
       className="overflow-hidden rounded-xl border border-border bg-surface shadow-card"
     >
       <div className="border-b border-border bg-background/40 px-3 py-2.5">
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-1.5">
-          <div className="relative w-full min-w-0 sm:max-w-sm sm:flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              type="text"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Cari pekerjaan…"
-              aria-label="Cari pekerjaan"
-              className="h-9 w-full rounded-md border border-border bg-surface pr-9 pl-8 text-[13px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 hover:border-border focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
-            />
-            {query.length > 0 ? (
-              <button
-                type="button"
-                onClick={clearSearch}
-                aria-label="Hapus pencarian"
-                title="Hapus pencarian"
-                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-              >
-                <X className="size-3.5" />
-              </button>
-            ) : null}
-          </div>
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            placeholder="Cari pekerjaan…"
+            aria-label="Cari pekerjaan"
+            className="w-full min-w-0 sm:max-w-sm sm:flex-1"
+          />
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <p className="text-xs text-muted-foreground" aria-live="polite">
+            <p className="text-xs text-muted-foreground tabular-nums" aria-live="polite">
               {isSearching
                 ? `${filtered.matchCount} dari ${filtered.totalItems} pekerjaan`
                 : `${filtered.totalItems} pekerjaan`}
@@ -620,6 +741,8 @@ export function WorkItemsTable({
                     canToggle={!isSearching}
                     onToggle={row.depth === 0 ? toggleGroup : undefined}
                     onAdd={handleAddFromHeading}
+                    adding={addingTarget === `heading:${row.key}`}
+                    addDisabled={addingTarget !== null}
                   />
                 );
               }
@@ -676,9 +799,19 @@ export function WorkItemsTable({
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-background/40 px-3 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={() => onAddItem()}>
-            <Plus />
-            Tambah Pekerjaan
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void runAdd("footer")}
+            disabled={addingTarget !== null}
+            aria-busy={addingTarget === "footer" || undefined}
+          >
+            {addingTarget === "footer" ? (
+              <Loader2 className="animate-spin" aria-hidden />
+            ) : (
+              <Plus />
+            )}
+            {addingTarget === "footer" ? "Menambahkan…" : "Tambah Pekerjaan"}
           </Button>
           {onAddFromCatalog ? (
             <Button variant="outline" size="sm" onClick={onAddFromCatalog}>
@@ -693,7 +826,7 @@ export function WorkItemsTable({
             </Button>
           ) : null}
         </div>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground tabular-nums">
           {items.length} baris pekerjaan
         </p>
       </div>

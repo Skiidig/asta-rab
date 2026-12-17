@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { FolderKanban } from "lucide-react";
 import { toast } from "sonner";
 
@@ -45,12 +46,19 @@ export function RabDocumentDialog({
   initialProjectId?: string;
 }) {
   const { projects, status, error } = useData();
+  const [saving, setSaving] = useState(false);
 
   if (!open) return null;
 
+  function handleOpenChange(next: boolean) {
+    // Tahan Esc/klik luar/tombol tutup selama penyimpanan berjalan.
+    if (saving) return;
+    onOpenChange(next);
+  }
+
   return (
-    <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent>
+    <Dialog open onOpenChange={handleOpenChange}>
+      <DialogContent aria-busy={saving || undefined}>
         {status !== "ready" ? (
           <>
             <DialogHeader>
@@ -66,7 +74,7 @@ export function RabDocumentDialog({
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
-              <Button variant="secondary" onClick={() => onOpenChange(false)}>
+              <Button variant="secondary" onClick={() => handleOpenChange(false)}>
                 Tutup
               </Button>
             </DialogFooter>
@@ -89,11 +97,11 @@ export function RabDocumentDialog({
               />
             </div>
             <DialogFooter>
-              <Button variant="secondary" onClick={() => onOpenChange(false)}>
+              <Button variant="secondary" onClick={() => handleOpenChange(false)}>
                 Tutup
               </Button>
-              <ButtonLink href="/projects" onClick={() => onOpenChange(false)}>
-                Ke halaman Projects
+              <ButtonLink href="/projects" onClick={() => handleOpenChange(false)}>
+                Ke halaman Proyek
               </ButtonLink>
             </DialogFooter>
           </>
@@ -102,7 +110,9 @@ export function RabDocumentDialog({
             key={document?.id ?? "new"}
             document={document}
             initialProjectId={initialProjectId}
-            onCancel={() => onOpenChange(false)}
+            saving={saving}
+            onSavingChange={setSaving}
+            onCancel={() => handleOpenChange(false)}
             onSaved={() => onOpenChange(false)}
           />
         )}
@@ -114,14 +124,19 @@ export function RabDocumentDialog({
 function DocumentForm({
   document,
   initialProjectId,
+  saving,
+  onSavingChange,
   onCancel,
   onSaved,
 }: {
   document?: RabDocument;
   initialProjectId?: string;
+  saving: boolean;
+  onSavingChange: (saving: boolean) => void;
   onCancel: () => void;
   onSaved: () => void;
 }) {
+  const router = useRouter();
   const { projects, createDocument, updateDocument } = useData();
 
   const projectOptions = projects.map((project) => ({
@@ -141,12 +156,12 @@ function DocumentForm({
   const [title, setTitle] = useState(document?.title ?? "");
   const [date, setDate] = useState(document?.date ?? "");
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
 
   const editing = Boolean(document);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (saving) return;
 
     const trimmedTitle = title.trim();
     if (!projectId) {
@@ -158,7 +173,7 @@ function DocumentForm({
       return;
     }
 
-    setSaving(true);
+    onSavingChange(true);
     setError(null);
 
     try {
@@ -169,22 +184,24 @@ function DocumentForm({
           date,
         });
         toast.success("Dokumen RAB diperbarui", { description: trimmedTitle });
-      } else {
-        const created = await createDocument({
-          projectId,
-          title: trimmedTitle,
-          date,
-        });
-        toast.success("Dokumen RAB dibuat", {
-          description: `${created.number} · ${created.title}`,
-        });
+        onSaved();
+        return;
       }
 
+      const created = await createDocument({
+        projectId,
+        title: trimmedTitle,
+        date,
+      });
+      toast.success("Dokumen RAB dibuat", {
+        description: `${created.number} · ${created.title}`,
+      });
       onSaved();
+      router.push(`/rab/${created.id}`);
     } catch (caught) {
       setError(toErrorMessage(caught));
     } finally {
-      setSaving(false);
+      onSavingChange(false);
     }
   }
 

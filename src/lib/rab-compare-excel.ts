@@ -1,14 +1,16 @@
+import type { Borders, Fill, Workbook } from "exceljs";
+
 import type { ComparisonResult, ComparisonRow } from "@/lib/rab-compare";
 import {
-  applySheetSetup,
-  loadXlsx,
+  excelBufferToArrayBuffer,
+  loadExcelJs,
   sanitizeExcelText,
-  styleCell,
-  type CellStyle,
+  styleExcelCell,
+  type ExcelCellStyle,
 } from "@/lib/rab-excel";
 
 /**
- * Ekspor Excel untuk dialog perbandingan dua dokumen RAB.
+ * Ekspor Excel untuk dialog perbandingan dua dokumen RAB (ExcelJS native).
  *
  * Sumber data adalah `ComparisonResult` dari `compareGroupSummaries()` — helper
  * yang sama dengan dialog. Tidak ada aturan pencocokan atau perhitungan kedua:
@@ -40,9 +42,27 @@ const MONEY_FORMAT = '"Rp" #,##0.00';
 const PERCENT_FORMAT = "0.00%";
 const COUNT_FORMAT = "#,##0";
 
-const BORDER_THIN = { style: "thin", color: { rgb: "D5DCE6" } };
-const HEADER_FILL = { patternType: "solid", fgColor: { rgb: "E8EEF7" } };
-const TOTAL_FILL = { patternType: "solid", fgColor: { rgb: "DCE7F5" } };
+const BORDER_THIN = {
+  style: "thin" as const,
+  color: { argb: "FFD5DCE6" },
+};
+const HEADER_FILL: Fill = {
+  type: "pattern",
+  pattern: "solid",
+  fgColor: { argb: "FFE8EEF7" },
+};
+const TOTAL_FILL: Fill = {
+  type: "pattern",
+  pattern: "solid",
+  fgColor: { argb: "FFDCE7F5" },
+};
+
+const ALL_BORDERS: Partial<Borders> = {
+  top: BORDER_THIN,
+  bottom: BORDER_THIN,
+  left: BORDER_THIN,
+  right: BORDER_THIN,
+};
 
 export function comparisonExportTimestamp(
   date: Date = new Date(),
@@ -114,8 +134,12 @@ export function comparisonExcelFileName(
 /** Susun workbook "Perbandingan" (satu sheet). */
 export async function buildComparisonWorkbook(
   input: ComparisonExcelInput,
-): Promise<Record<string, unknown>> {
-  const XLSX = await loadXlsx();
+): Promise<Workbook> {
+  const ExcelJS = await loadExcelJs();
+  const workbook = new ExcelJS.Workbook();
+  workbook.calcProperties.fullCalcOnLoad = true;
+  const worksheet = workbook.addWorksheet(SHEET_NAME);
+
   const { result } = input;
   const timestamp = comparisonExportTimestamp(
     input.exportedAt ?? new Date(),
@@ -142,7 +166,7 @@ export async function buildComparisonWorkbook(
     ["Waktu ekspor", sanitizeExcelText(timestamp), "", "", ""],
     [
       "Catatan",
-      "Laporan pada waktu ekspor — nilai mengikuti data tersimpan saat tombol Export ditekan.",
+      "Laporan pada waktu ekspor — nilai mengikuti data tersimpan saat tombol Ekspor ditekan.",
       "",
       "",
       "",
@@ -171,62 +195,63 @@ export async function buildComparisonWorkbook(
     percentRatio(result.percent) ?? "—",
   ]);
 
-  const sheet = XLSX.utils.aoa_to_sheet(rows);
   const totalRow = FIRST_TABLE_ROW + result.rows.length;
 
-  const titleStyle: CellStyle = {
-    font: { bold: true, sz: 16, color: { rgb: "1F2A37" } },
-    alignment: { vertical: "center" },
-  };
-  styleCell(sheet, "A1", titleStyle);
+  // Tulis nilai teks/metadata lebih dulu; sel angka ditulis ulang di bawah
+  // dengan nomor format yang tepat. Sel kosong tidak dibuat agar merge bersih.
+  rows.forEach((values, rowIndex) => {
+    values.forEach((value, columnIndex) => {
+      if (value === null || value === undefined || value === "") return;
+      worksheet.getCell(rowIndex + 1, columnIndex + 1).value = value as
+        | string
+        | number;
+    });
+  });
 
-  const labelStyle: CellStyle = {
-    font: { bold: true, color: { rgb: "374151" } },
-    alignment: { vertical: "center" },
+  const titleStyle: ExcelCellStyle = {
+    font: { bold: true, size: 16, color: { argb: "FF1F2A37" } },
+    alignment: { vertical: "middle" },
+  };
+  styleExcelCell(worksheet.getCell("A1"), titleStyle);
+
+  const labelStyle: ExcelCellStyle = {
+    font: { bold: true, color: { argb: "FF374151" } },
+    alignment: { vertical: "middle" },
   };
   for (const address of ["A2", "A3", "A4", "A5", "A6", "A7", "A8"]) {
-    styleCell(sheet, address, labelStyle);
+    styleExcelCell(worksheet.getCell(address), labelStyle);
   }
 
   // Label metadata sejajar atas agar tidak mengambang saat nilai membungkus.
   for (const address of ["A3", "A4", "A5"]) {
-    styleCell(sheet, address, {
+    styleExcelCell(worksheet.getCell(address), {
       ...labelStyle,
       alignment: { vertical: "top" },
     });
   }
 
   // Nilai metadata memakai rentang B:E dengan wrap text.
-  const metaValueStyle: CellStyle = {
+  const metaValueStyle: ExcelCellStyle = {
     alignment: { wrapText: true, vertical: "top" },
   };
   for (const address of ["B3", "B4", "B5"]) {
-    styleCell(sheet, address, metaValueStyle);
-  }
-  // Pastikan sel selain top-left pada rentang merge benar-benar kosong.
-  for (const address of ["C3", "D3", "E3", "C4", "D4", "E4", "C5", "D5", "E5"]) {
-    delete sheet[address];
+    styleExcelCell(worksheet.getCell(address), metaValueStyle);
   }
 
-  const noteStyle: CellStyle = {
-    font: { italic: true, color: { rgb: "6B7280" }, sz: 10 },
+  const noteStyle: ExcelCellStyle = {
+    font: { italic: true, color: { argb: "FF6B7280" }, size: 10 },
     alignment: { wrapText: true, vertical: "top" },
   };
-  styleCell(sheet, "B6", noteStyle);
+  styleExcelCell(worksheet.getCell("B6"), noteStyle);
 
-  const headerStyle: CellStyle = {
-    font: { bold: true, color: { rgb: "1F2A37" } },
+  const headerStyle: ExcelCellStyle = {
+    font: { bold: true, color: { argb: "FF1F2A37" } },
     fill: HEADER_FILL,
-    border: {
-      top: BORDER_THIN,
-      bottom: BORDER_THIN,
-      left: BORDER_THIN,
-      right: BORDER_THIN,
-    },
-    alignment: { vertical: "center", wrapText: true },
+    border: ALL_BORDERS,
+    alignment: { vertical: "middle", wrapText: true },
   };
   for (const column of ["A", "B", "C", "D", "E"]) {
-    styleCell(sheet, `${column}${HEADER_ROW}`, {
+    styleExcelCell(worksheet.getCell(`${column}${HEADER_ROW}`), {
       ...headerStyle,
       alignment: {
         ...headerStyle.alignment,
@@ -234,28 +259,46 @@ export async function buildComparisonWorkbook(
       },
     });
   }
-  styleCell(
-    sheet,
-    `A${HEADER_ROW}`,
-    { ...headerStyle, alignment: { ...headerStyle.alignment, horizontal: "left" } },
-  );
+  styleExcelCell(worksheet.getCell(`A${HEADER_ROW}`), {
+    ...headerStyle,
+    alignment: { ...headerStyle.alignment, horizontal: "left" },
+  });
 
   // Angka pada blok ringkasan.
-  sheet.B7 = { t: "n", v: result.baselineItems, z: COUNT_FORMAT };
-  sheet.C7 = { t: "n", v: result.comparisonItems, z: COUNT_FORMAT };
-  sheet.B8 = { t: "n", v: result.baselineTotal, z: MONEY_FORMAT };
-  sheet.C8 = { t: "n", v: result.comparisonTotal, z: MONEY_FORMAT };
-  sheet.D8 = { t: "n", v: result.difference, z: MONEY_FORMAT };
-  sheet.E8 =
-    percentRatio(result.percent) === null
-      ? { t: "s", v: "—" }
-      : { t: "n", v: percentRatio(result.percent) as number, z: PERCENT_FORMAT };
+  const baselineItemsCell = worksheet.getCell("B7");
+  baselineItemsCell.value = result.baselineItems;
+  baselineItemsCell.numFmt = COUNT_FORMAT;
 
-  const bodyStyle: CellStyle = {
+  const comparisonItemsCell = worksheet.getCell("C7");
+  comparisonItemsCell.value = result.comparisonItems;
+  comparisonItemsCell.numFmt = COUNT_FORMAT;
+
+  const baselineTotalCell = worksheet.getCell("B8");
+  baselineTotalCell.value = result.baselineTotal;
+  baselineTotalCell.numFmt = MONEY_FORMAT;
+
+  const comparisonTotalCell = worksheet.getCell("C8");
+  comparisonTotalCell.value = result.comparisonTotal;
+  comparisonTotalCell.numFmt = MONEY_FORMAT;
+
+  const differenceCell = worksheet.getCell("D8");
+  differenceCell.value = result.difference;
+  differenceCell.numFmt = MONEY_FORMAT;
+
+  const summaryPercent = percentRatio(result.percent);
+  const summaryPercentCell = worksheet.getCell("E8");
+  if (summaryPercent === null) {
+    summaryPercentCell.value = "—";
+  } else {
+    summaryPercentCell.value = summaryPercent;
+    summaryPercentCell.numFmt = PERCENT_FORMAT;
+  }
+
+  const bodyStyle: ExcelCellStyle = {
     alignment: { vertical: "top", wrapText: true },
     border: { bottom: BORDER_THIN },
   };
-  const numberStyle: CellStyle = {
+  const numberStyle: ExcelCellStyle = {
     alignment: { vertical: "top", horizontal: "right" },
     border: { bottom: BORDER_THIN },
   };
@@ -263,60 +306,65 @@ export async function buildComparisonWorkbook(
   result.rows.forEach((row, index) => {
     const excelRow = FIRST_TABLE_ROW + index;
 
-    styleCell(sheet, `A${excelRow}`, bodyStyle);
+    styleExcelCell(worksheet.getCell(`A${excelRow}`), bodyStyle);
 
     if (row.baseline !== null) {
-      sheet[`B${excelRow}`] = { t: "n", v: row.baseline, z: MONEY_FORMAT };
+      const cell = worksheet.getCell(`B${excelRow}`);
+      cell.value = row.baseline;
+      cell.numFmt = MONEY_FORMAT;
     }
     if (row.comparison !== null) {
-      sheet[`C${excelRow}`] = { t: "n", v: row.comparison, z: MONEY_FORMAT };
+      const cell = worksheet.getCell(`C${excelRow}`);
+      cell.value = row.comparison;
+      cell.numFmt = MONEY_FORMAT;
     }
-    sheet[`D${excelRow}`] = { t: "n", v: row.difference, z: MONEY_FORMAT };
+    const differenceCellRow = worksheet.getCell(`D${excelRow}`);
+    differenceCellRow.value = row.difference;
+    differenceCellRow.numFmt = MONEY_FORMAT;
 
     const ratio = percentRatio(row.percent);
     if (ratio !== null) {
-      sheet[`E${excelRow}`] = { t: "n", v: ratio, z: PERCENT_FORMAT };
+      const percentCell = worksheet.getCell(`E${excelRow}`);
+      percentCell.value = ratio;
+      percentCell.numFmt = PERCENT_FORMAT;
     }
 
     for (const column of ["B", "C", "D", "E"]) {
-      styleCell(sheet, `${column}${excelRow}`, numberStyle);
+      styleExcelCell(worksheet.getCell(`${column}${excelRow}`), numberStyle);
     }
   });
 
-  const totalStyle: CellStyle = {
-    font: { bold: true, color: { rgb: "1F2A37" } },
+  const totalStyle: ExcelCellStyle = {
+    font: { bold: true, color: { argb: "FF1F2A37" } },
     fill: TOTAL_FILL,
     border: { top: BORDER_THIN, bottom: BORDER_THIN },
-    alignment: { vertical: "center" },
+    alignment: { vertical: "middle" },
   };
 
   // Baris Total juga harus numerik berformat, bukan General.
-  sheet[`B${totalRow}`] = {
-    t: "n",
-    v: result.baselineTotal,
-    z: MONEY_FORMAT,
-  };
-  sheet[`C${totalRow}`] = {
-    t: "n",
-    v: result.comparisonTotal,
-    z: MONEY_FORMAT,
-  };
-  sheet[`D${totalRow}`] = {
-    t: "n",
-    v: result.difference,
-    z: MONEY_FORMAT,
-  };
-  sheet[`E${totalRow}`] =
-    percentRatio(result.percent) === null
-      ? { t: "s", v: "—" }
-      : {
-          t: "n",
-          v: percentRatio(result.percent) as number,
-          z: PERCENT_FORMAT,
-        };
+  const totalBaselineCell = worksheet.getCell(`B${totalRow}`);
+  totalBaselineCell.value = result.baselineTotal;
+  totalBaselineCell.numFmt = MONEY_FORMAT;
+
+  const totalComparisonCell = worksheet.getCell(`C${totalRow}`);
+  totalComparisonCell.value = result.comparisonTotal;
+  totalComparisonCell.numFmt = MONEY_FORMAT;
+
+  const totalDifferenceCell = worksheet.getCell(`D${totalRow}`);
+  totalDifferenceCell.value = result.difference;
+  totalDifferenceCell.numFmt = MONEY_FORMAT;
+
+  const totalPercentRatio = percentRatio(result.percent);
+  const totalPercentCell = worksheet.getCell(`E${totalRow}`);
+  if (totalPercentRatio === null) {
+    totalPercentCell.value = "—";
+  } else {
+    totalPercentCell.value = totalPercentRatio;
+    totalPercentCell.numFmt = PERCENT_FORMAT;
+  }
 
   for (const column of ["A", "B", "C", "D", "E"]) {
-    styleCell(sheet, `${column}${totalRow}`, {
+    styleExcelCell(worksheet.getCell(`${column}${totalRow}`), {
       ...totalStyle,
       alignment: {
         ...totalStyle.alignment,
@@ -325,13 +373,9 @@ export async function buildComparisonWorkbook(
     });
   }
 
-  sheet["!cols"] = [
-    { wch: 55 },
-    { wch: 22 },
-    { wch: 22 },
-    { wch: 22 },
-    { wch: 14 },
-  ];
+  [55, 22, 22, 22, 14].forEach((width, index) => {
+    worksheet.getColumn(index + 1).width = width;
+  });
 
   // Tinggi baris dihitung dari perkiraan jumlah baris teks pada rentang B:E
   // (total ±80 karakter). Autofit tidak dipakai untuk sel gabungan.
@@ -340,29 +384,52 @@ export async function buildComparisonWorkbook(
     const lines = Math.max(1, Math.ceil(text.length / metaWidth));
     return Math.max(18, lines * 15 + 3);
   };
-  const rowInfo: Array<{ hpt: number }> = [];
-  rowInfo[0] = { hpt: 24 };
-  rowInfo[2] = {
-    hpt: metaHeight(`${input.baseline.title} · ${input.baseline.number}`),
-  };
-  rowInfo[3] = {
-    hpt: metaHeight(`${input.comparison.title} · ${input.comparison.number}`),
-  };
-  rowInfo[4] = { hpt: metaHeight(timestamp) };
-  rowInfo[5] = { hpt: 30 };
-  sheet["!rows"] = rowInfo;
+  worksheet.getRow(1).height = 24;
+  worksheet.getRow(3).height = metaHeight(
+    `${input.baseline.title} · ${input.baseline.number}`,
+  );
+  worksheet.getRow(4).height = metaHeight(
+    `${input.comparison.title} · ${input.comparison.number}`,
+  );
+  worksheet.getRow(5).height = metaHeight(timestamp);
+  worksheet.getRow(6).height = 30;
 
-  sheet["!merges"] = [
-    { s: { r: TITLE_ROW - 1, c: 0 }, e: { r: TITLE_ROW - 1, c: 4 } },
-    { s: { r: 1, c: 1 }, e: { r: 1, c: 4 } },
-    { s: { r: 2, c: 1 }, e: { r: 2, c: 4 } },
-    { s: { r: 3, c: 1 }, e: { r: 3, c: 4 } },
-    { s: { r: 4, c: 1 }, e: { r: 4, c: 4 } },
-    { s: { r: 5, c: 1 }, e: { r: 5, c: 4 } },
+  for (const range of [
+    `A${TITLE_ROW}:E${TITLE_ROW}`,
+    "B2:E2",
+    "B3:E3",
+    "B4:E4",
+    "B5:E5",
+    "B6:E6",
+  ]) {
+    worksheet.mergeCells(range);
+  }
+
+  worksheet.views = [
+    {
+      state: "frozen",
+      xSplit: 0,
+      ySplit: HEADER_ROW,
+      topLeftCell: `A${FIRST_TABLE_ROW}`,
+      activeCell: `A${FIRST_TABLE_ROW}`,
+    },
   ];
 
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, sheet, SHEET_NAME);
+  worksheet.pageSetup.paperSize = 9;
+  worksheet.pageSetup.orientation = "landscape";
+  worksheet.pageSetup.fitToPage = true;
+  worksheet.pageSetup.fitToWidth = 1;
+  worksheet.pageSetup.fitToHeight = 0;
+  worksheet.pageSetup.printTitlesRow = `${HEADER_ROW}:${HEADER_ROW}`;
+  worksheet.pageSetup.margins = {
+    left: 0.7,
+    right: 0.7,
+    top: 0.75,
+    bottom: 0.75,
+    header: 0.3,
+    footer: 0.3,
+  };
+
   return workbook;
 }
 
@@ -370,19 +437,8 @@ export async function buildComparisonWorkbook(
 export async function comparisonExcelBuffer(
   input: ComparisonExcelInput,
 ): Promise<ArrayBuffer> {
-  const XLSX = await loadXlsx();
   const workbook = await buildComparisonWorkbook(input);
-
-  const raw = XLSX.write(workbook, {
-    bookType: "xlsx",
-    type: "array",
-  }) as ArrayBuffer;
-
-  return applySheetSetup(raw, {
-    sheetName: SHEET_NAME,
-    headerRow: HEADER_ROW,
-    firstTableRow: FIRST_TABLE_ROW,
-  });
+  return excelBufferToArrayBuffer(await workbook.xlsx.writeBuffer());
 }
 
 /** Unduh workbook perbandingan. Mengembalikan nama berkas. */

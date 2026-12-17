@@ -72,7 +72,7 @@ export function DuplicateDocumentDialog({
     >
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>Duplikasi dokumen RAB</DialogTitle>
+          <DialogTitle>Duplikat dokumen RAB</DialogTitle>
           <DialogDescription>
             Salinan berisi seluruh {document.itemCount} item pekerjaan dari
             dokumen asal. Dokumen asal tidak diubah.
@@ -120,7 +120,7 @@ export function DuplicateDocumentDialog({
             disabled={busy || title.trim().length === 0}
           >
             <Copy />
-            {busy ? "Menduplikasi…" : "Duplikasi"}
+            {busy ? "Menduplikat…" : "Duplikat"}
           </Button>
         </DialogFooter>
       </DialogContent>

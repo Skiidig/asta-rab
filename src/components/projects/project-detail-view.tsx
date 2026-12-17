@@ -67,7 +67,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
           description={`Proyek dengan ID "${projectId}" tidak tersedia. Mungkin sudah dihapus atau tautannya salah.`}
           action={
             <ButtonLink href="/projects" variant="secondary">
-              Kembali ke Projects
+              Kembali ke Proyek
             </ButtonLink>
           }
         />
@@ -99,7 +99,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
     <div className="space-y-6">
       <ButtonLink href="/projects" variant="ghost" size="sm" className="-ml-2 w-fit">
         <ArrowLeft />
-        Kembali ke Projects
+        Kembali ke Proyek
       </ButtonLink>
 
       <section className="rounded-xl border border-border bg-surface p-5 shadow-card sm:p-6">
@@ -237,7 +237,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
         confirmLabel={
           documents.length > 0 ? "Hapus proyek & dokumen" : "Hapus proyek"
         }
-        onConfirm={() => void handleDelete()}
+        onConfirm={handleDelete}
       />
     </div>
   );
@@ -257,7 +257,10 @@ function DetailItem({
       <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={1.8} />
       <div className="min-w-0">
         <dt className="text-[11px] text-muted-foreground">{label}</dt>
-        <dd className="truncate font-medium text-foreground" title={value}>
+        <dd
+          className="truncate font-medium text-foreground tabular-nums"
+          title={value}
+        >
           {value}
         </dd>
       </div>
@@ -278,7 +281,10 @@ function SummaryItem({
     <div className={className}>
       <div className="px-5 py-4">
         <p className="text-xs text-muted-foreground">{label}</p>
-        <p className="mt-1 truncate text-[15px] font-semibold text-foreground tabular-nums">
+        <p
+          className="mt-1 truncate text-[15px] font-semibold text-foreground tabular-nums"
+          title={value}
+        >
           {value}
         </p>
       </div>
