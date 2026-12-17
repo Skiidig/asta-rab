@@ -3,6 +3,8 @@ import { RAB_UNITS, sanitizeNumber } from "@/lib/rab-calc";
 import type { CatalogItem, RabUnit } from "@/types";
 
 import { getSupabaseClient } from "./client";
+import { mapSupabaseError, type SupabaseErrorLike } from "./errors";
+import { fetchAllPages, type PageResponse } from "./paginate";
 
 /**
  * Akses data katalog harga (`public.price_catalog`).
@@ -49,33 +51,10 @@ export function mapCatalogRow(row: CatalogRow): CatalogItem {
   };
 }
 
-interface SupabaseErrorLike {
-  message?: string;
-  details?: string;
-  hint?: string;
-  code?: string;
-}
-
-function describeError(error: SupabaseErrorLike | null) {
-  if (!error) return "";
-  return [error.message, error.details, error.hint]
-    .filter((part): part is string => Boolean(part && part.trim()))
-    .join(" — ");
-}
-
 function catalogError(action: string, error: SupabaseErrorLike | null) {
-  // Tabel belum dibuat (migration 0003 belum dijalankan): beri langkah perbaikan
-  // yang jelas, bukan pesan mentah dari PostgREST.
-  if (error?.code === "PGRST205") {
-    return new Error(
-      "Tabel katalog harga belum ada di database. Jalankan " +
-        "supabase/migrations/0003_price_catalog.sql di Supabase SQL Editor, " +
-        "lalu muat ulang halaman ini.",
-    );
-  }
-
-  const detail = describeError(error);
-  return new Error(`Gagal ${action}.${detail ? ` ${detail}` : ""}`);
+  return mapSupabaseError(`Gagal ${action}`, error, {
+    PGRST205: "Fitur katalog harga belum tersedia di server. Silakan coba lagi nanti.",
+  });
 }
 
 function catalogColumns(input: CatalogItemInput) {
@@ -88,17 +67,23 @@ function catalogColumns(input: CatalogItemInput) {
   };
 }
 
-/** Daftar katalog milik pengguna, urut nama. */
+/** Daftar katalog milik pengguna, urut nama (berhalaman penuh). */
 export async function fetchCatalogItems(): Promise<CatalogItem[]> {
   const supabase = getSupabaseClient();
-  const { data, error } = await supabase
-    .from("price_catalog")
-    .select("*")
-    .order("name", { ascending: true });
+  const rows = await fetchAllPages<CatalogRow>(
+    "katalog harga",
+    async (from, to): Promise<PageResponse<CatalogRow>> => {
+      const { data, error } = await supabase
+        .from("price_catalog")
+        .select("*")
+        .order("name", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to);
+      return { data: (data as CatalogRow[] | null) ?? null, error };
+    },
+  );
 
-  if (error) throw catalogError("memuat katalog harga", error);
-
-  return ((data ?? []) as CatalogRow[]).map(mapCatalogRow);
+  return rows.map(mapCatalogRow);
 }
 
 export async function createCatalogItemRecord(

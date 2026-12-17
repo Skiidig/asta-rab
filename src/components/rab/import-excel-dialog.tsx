@@ -46,8 +46,13 @@ import {
   evaluateImportGuard,
   hasSubtotalWarning,
   inspectSpreadsheetNumber,
+  isSupportedExcelFileName,
   isUnreadableSubtotalCheck,
   mapColumns,
+  MAX_FILE_BYTES,
+  MAX_SHEET_COLS,
+  MAX_SHEET_COUNT,
+  MAX_SHEET_ROWS,
   numberFormatForField,
   parseWorkbookFile,
   resolveHeader,
@@ -138,6 +143,7 @@ export function ImportExcelDialog({
   );
   const [overrides, setOverrides] = useState<ImportOverrides>({});
   const [confirmPartialImport, setConfirmPartialImport] = useState(false);
+  const [confirmTruncatedImport, setConfirmTruncatedImport] = useState(false);
   const [showAllProblems, setShowAllProblems] = useState(false);
   const [metadata, setMetadata] = useState<
     ReturnType<typeof detectWorkbookMetadata> | null
@@ -170,6 +176,9 @@ export function ImportExcelDialog({
     () => evaluateImportGuard(plan, confirmPartialImport),
     [plan, confirmPartialImport],
   );
+
+  const sheetTruncated = parsed?.sheetTruncated?.[sheetName] ?? false;
+  const truncationActive = Boolean(plan?.truncated || sheetTruncated);
 
   const subtotalWarnings = useMemo(
     () => (plan ? plan.subtotalChecks.filter(hasSubtotalWarning) : []),
@@ -219,11 +228,26 @@ export function ImportExcelDialog({
     setNumberFormats(DEFAULT_NUMBER_FORMAT_CONFIG);
     setOverrides({});
     setConfirmPartialImport(false);
+    setConfirmTruncatedImport(false);
     setShowAllProblems(false);
     setMetadata(null);
     setStep(1);
 
     if (!selected) return;
+
+    if (!isSupportedExcelFileName(selected.name)) {
+      setFileError(
+        "Format berkas tidak didukung. Pilih berkas Excel berformat .xlsx atau .xls.",
+      );
+      return;
+    }
+
+    if (selected.size > MAX_FILE_BYTES) {
+      setFileError(
+        `Berkas terlalu besar (${(selected.size / 1024 / 1024).toFixed(1)} MB). Maksimal ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
+      );
+      return;
+    }
 
     setParsing(true);
 
@@ -259,6 +283,7 @@ export function ImportExcelDialog({
     setMetadata(detectWorkbookMetadata(nextMatrix, headerIndex));
     setOverrides({});
     setConfirmPartialImport(false);
+    setConfirmTruncatedImport(false);
     setShowAllProblems(false);
   }
 
@@ -272,6 +297,7 @@ export function ImportExcelDialog({
     setMapping(mapColumns(resolveHeader(matrix, safe - 1).labels));
     setOverrides({});
     setConfirmPartialImport(false);
+    setConfirmTruncatedImport(false);
     setShowAllProblems(false);
   }
 
@@ -282,12 +308,14 @@ export function ImportExcelDialog({
     }));
     setOverrides({});
     setConfirmPartialImport(false);
+    setConfirmTruncatedImport(false);
     setShowAllProblems(false);
   }
 
   function applyFieldNumberFormat(role: NumericFieldRole, mode: NumberFormatMode) {
     setNumberFormats((current) => ({ ...current, [role]: mode }));
     setConfirmPartialImport(false);
+    setConfirmTruncatedImport(false);
     setShowAllProblems(false);
   }
 
@@ -303,17 +331,20 @@ export function ImportExcelDialog({
       return next;
     });
     setConfirmPartialImport(false);
+    setConfirmTruncatedImport(false);
   }
 
   function handleReview() {
     if (!mappingComplete || !guard.canReview) return;
     setConfirmPartialImport(false);
+    setConfirmTruncatedImport(false);
     setShowAllProblems(false);
     setStep(3);
   }
 
   async function handleImport() {
     if (!plan || !guard.canImport) return;
+    if (truncationActive && !confirmTruncatedImport) return;
 
     setImporting(true);
 
@@ -454,7 +485,7 @@ export function ImportExcelDialog({
                   />
                 </label>
                 <p className="text-xs text-muted-foreground">
-                  Maksimal 5 MB. Format .xlsx atau .xls.
+                  Maksimal {MAX_FILE_BYTES / 1024 / 1024} MB dan {MAX_SHEET_COUNT} sheet. Format .xlsx atau .xls.
                 </p>
               </div>
 
@@ -764,12 +795,34 @@ export function ImportExcelDialog({
                 </div>
               ) : null}
 
-              {plan.truncated ? (
-                <p className="flex items-start gap-2 rounded-lg border border-warning-border bg-warning-soft px-3 py-2 text-[13px] text-warning">
-                  <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                  Hanya {MAX_IMPORT_ROWS} item pertama yang diproses. Pecah berkas
-                  menjadi beberapa bagian bila perlu.
-                </p>
+              {truncationActive ? (
+                <div className="grid gap-2 rounded-lg border border-warning-border bg-warning-soft px-3 py-2.5 text-[13px] text-warning">
+                  <p className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                    <span>
+                      {plan.truncated
+                        ? `Hanya ${MAX_IMPORT_ROWS} item pertama yang diproses. Pecah berkas menjadi beberapa bagian bila perlu.`
+                        : null}
+                      {sheetTruncated
+                        ? ` Sheet "${sheetName}" melebihi batas ${MAX_SHEET_ROWS} baris atau ${MAX_SHEET_COLS} kolom; data di luar batas diabaikan.`
+                        : null}
+                    </span>
+                  </p>
+                  <label className="flex cursor-pointer items-start gap-2 text-[13px] text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={confirmTruncatedImport}
+                      onChange={(event) =>
+                        setConfirmTruncatedImport(event.target.checked)
+                      }
+                      className="mt-0.5 size-4 rounded border-border accent-primary"
+                    />
+                    <span>
+                      Saya mengerti data yang terpotong tidak diimpor dan ingin
+                      melanjutkan import.
+                    </span>
+                  </label>
+                </div>
               ) : null}
 
               {plan.structure.length > 0 ? (
@@ -999,7 +1052,11 @@ export function ImportExcelDialog({
               </Button>
               <Button
                 onClick={() => void handleImport()}
-                disabled={importing || !guard.canImport}
+                disabled={
+                  importing ||
+                  !guard.canImport ||
+                  (truncationActive && !confirmTruncatedImport)
+                }
               >
                 {importing ? (
                   <>

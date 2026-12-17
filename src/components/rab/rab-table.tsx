@@ -33,7 +33,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { toErrorMessage } from "@/lib/errors";
-import { formatDate, formatIDR } from "@/lib/format";
+import { formatDate, formatIDRMoney } from "@/lib/format";
 import { useRabPdfExport } from "@/hooks/use-rab-pdf-export";
 import { cn } from "@/lib/utils";
 import type { RabDocument } from "@/types";
@@ -208,7 +208,7 @@ export function RabTable({
                 {document.itemCount}
               </TableCell>
               <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
-                {formatIDR(document.total)}
+                {formatIDRMoney(document.total)}
               </TableCell>
               <TableCell className="pr-3">
                 <DocumentActions document={document} />

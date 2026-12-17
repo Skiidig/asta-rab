@@ -67,6 +67,17 @@ const CENTS_PER_UNIT = BigInt(100);
 const ZERO = BigInt(0);
 const TWO = BigInt(2);
 
+/**
+ * Batas maksimum input sesuai presisi kolom Postgres:
+ * - koefisien `numeric(18, 6)` → 12 digit bagian bulat,
+ * - harga dasar `numeric(16, 2)` → 14 digit bagian bulat.
+ *
+ * Nilai di atas batas dijepit agar tidak memicu overflow saat disimpan atau
+ * saat dikonversi ke BigInt.
+ */
+export const MAX_AHSP_COEFFICIENT = 999_999_999_999;
+export const MAX_AHSP_UNIT_PRICE = 99_999_999_999_999;
+
 /** Nilai non-negatif, `NaN`/negatif menjadi 0. */
 export function normalizeNonNegative(value: unknown): number {
   const parsed = typeof value === "number" ? value : Number(value);
@@ -74,19 +85,39 @@ export function normalizeNonNegative(value: unknown): number {
   return parsed;
 }
 
-function toScaled(value: number, scale: number): bigint {
-  const safe = normalizeNonNegative(value);
-  return BigInt(Math.round(safe * scale));
+/** Koefisien non-negatif yang aman untuk `numeric(18, 6)`. */
+export function clampCoefficient(value: unknown): number {
+  return Math.min(normalizeNonNegative(value), MAX_AHSP_COEFFICIENT);
+}
+
+/** Harga dasar non-negatif yang aman untuk `numeric(16, 2)`. */
+export function clampUnitPrice(value: unknown): number {
+  return Math.min(normalizeNonNegative(value), MAX_AHSP_UNIT_PRICE);
+}
+
+function toScaled(value: number, scale: number, maxValue: number): bigint {
+  const normalized = normalizeNonNegative(value);
+  if (normalized >= maxValue) {
+    // Hitung batas atas dengan BigInt agar nilai maksimum persis (tidak
+    // terpengaruh pembulatan floating point di atas 2^53).
+    return BigInt(maxValue) * BigInt(scale);
+  }
+  const scaled = Math.round(normalized * scale);
+  if (!Number.isFinite(scaled)) {
+    // Angka ekstrem tidak boleh melempar RangeError dari BigInt.
+    return BigInt(maxValue) * BigInt(scale);
+  }
+  return BigInt(scaled);
 }
 
 /** Koefisien → bilangan bulat mikro (× 1e6). */
 export function coefficientToMicro(value: number): bigint {
-  return toScaled(value, 1_000_000);
+  return toScaled(value, 1_000_000, MAX_AHSP_COEFFICIENT);
 }
 
 /** Harga dasar → bilangan bulat sen (× 100). */
 export function priceToCents(value: number): bigint {
-  return toScaled(value, 100);
+  return toScaled(value, 100, MAX_AHSP_UNIT_PRICE);
 }
 
 /**

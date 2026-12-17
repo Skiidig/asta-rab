@@ -22,9 +22,9 @@ create extension if not exists "pgcrypto";
 create table if not exists public.projects (
   id         uuid primary key default gen_random_uuid(),
   user_id    uuid not null default auth.uid() references auth.users (id) on delete cascade,
-  name       text not null,
-  client     text,
-  location   text,
+  name       text not null constraint projects_name_length_chk check (char_length(name) <= 200),
+  client     text constraint projects_client_length_chk check (client is null or char_length(client) <= 200),
+  location   text constraint projects_location_length_chk check (location is null or char_length(location) <= 300),
   date       date,
   status     text not null default 'planning'
              check (status in ('active', 'planning', 'completed', 'on-hold')),
@@ -34,7 +34,8 @@ create table if not exists public.projects (
 create table if not exists public.rab_documents (
   id         uuid primary key default gen_random_uuid(),
   project_id uuid not null references public.projects (id) on delete cascade,
-  title      text not null default 'Dokumen RAB',
+  title      text not null default 'Dokumen RAB'
+             constraint rab_documents_title_length_chk check (char_length(title) <= 200),
   date       date,
   created_at timestamptz not null default now()
 );
@@ -42,14 +43,16 @@ create table if not exists public.rab_documents (
 create table if not exists public.rab_items (
   id          uuid primary key default gen_random_uuid(),
   rab_id      uuid not null references public.rab_documents (id) on delete cascade,
-  description text not null default '',
-  volume      numeric(14, 3) not null default 1 check (volume >= 0),
-  unit        text not null default 'm2',
+  description text not null default ''
+              constraint rab_items_description_length_chk check (char_length(description) <= 2000),
+  volume      numeric(18, 6) not null default 1 check (volume >= 0),
+  unit        text not null default 'm2'
+              constraint rab_items_unit_length_chk check (char_length(unit) <= 64),
   unit_price  numeric(16, 2) not null default 0 check (unit_price >= 0),
   -- Struktur hasil import Excel (nullable; dokumen lama tetap datar).
-  group_name      text,
-  subgroup_name   text,
-  item_group_name text,
+  group_name      text constraint rab_items_group_name_length_chk check (group_name is null or char_length(group_name) <= 250),
+  subgroup_name   text constraint rab_items_subgroup_name_length_chk check (subgroup_name is null or char_length(subgroup_name) <= 250),
+  item_group_name text constraint rab_items_item_group_name_length_chk check (item_group_name is null or char_length(item_group_name) <= 250),
   sort_order      integer,
   created_at  timestamptz not null default now()
 );
@@ -60,11 +63,13 @@ create table if not exists public.rab_items (
 create table if not exists public.price_catalog (
   id          uuid primary key default gen_random_uuid(),
   user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
-  name        text not null,
-  category    text not null default 'Material',
-  unit        text not null default 'm2',
+  name        text not null constraint price_catalog_name_length_chk check (char_length(name) <= 200),
+  category    text not null default 'Material'
+              constraint price_catalog_category_length_chk check (char_length(category) <= 100),
+  unit        text not null default 'm2'
+              constraint price_catalog_unit_length_chk check (char_length(unit) <= 64),
   unit_price  numeric(16, 2) not null default 0 check (unit_price >= 0),
-  description text,
+  description text constraint price_catalog_description_length_chk check (description is null or char_length(description) <= 2000),
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now()
 );
@@ -73,10 +78,12 @@ create table if not exists public.price_catalog (
 create table if not exists public.ahsp_analyses (
   id          uuid primary key default gen_random_uuid(),
   user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
-  name        text not null,
-  category    text not null default 'Lainnya',
-  unit        text not null default 'm2',
-  description text,
+  name        text not null constraint ahsp_analyses_name_length_chk check (char_length(name) <= 200),
+  category    text not null default 'Lainnya'
+              constraint ahsp_analyses_category_length_chk check (char_length(category) <= 100),
+  unit        text not null default 'm2'
+              constraint ahsp_analyses_unit_length_chk check (char_length(unit) <= 64),
+  description text constraint ahsp_analyses_description_length_chk check (description is null or char_length(description) <= 2000),
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now()
 );
@@ -88,9 +95,11 @@ create table if not exists public.ahsp_components (
   id                uuid primary key default gen_random_uuid(),
   analysis_id       uuid not null references public.ahsp_analyses (id) on delete cascade,
   catalog_item_id   uuid references public.price_catalog (id) on delete set null,
-  resource_name     text not null,
-  resource_category text not null default 'Material',
-  unit              text not null default 'm2',
+  resource_name     text not null constraint ahsp_components_resource_name_length_chk check (char_length(resource_name) <= 200),
+  resource_category text not null default 'Material'
+                    constraint ahsp_components_resource_category_length_chk check (char_length(resource_category) <= 100),
+  unit              text not null default 'm2'
+                    constraint ahsp_components_unit_length_chk check (char_length(unit) <= 64),
   coefficient       numeric(18, 6) not null default 1 check (coefficient >= 0),
   unit_price        numeric(16, 2) not null default 0 check (unit_price >= 0),
   created_at        timestamptz not null default now(),
@@ -138,9 +147,10 @@ create index if not exists ahsp_components_catalog_idx
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
+set search_path = ''
 as $$
 begin
-  new.updated_at = now();
+  new.updated_at = pg_catalog.now();
   return new;
 end;
 $$;
@@ -353,6 +363,13 @@ create policy "ahsp_components_insert_own" on public.ahsp_components
       select 1 from public.ahsp_analyses a
       where a.id = ahsp_components.analysis_id and a.user_id = auth.uid()
     )
+    and (
+      ahsp_components.catalog_item_id is null
+      or exists (
+        select 1 from public.price_catalog c
+        where c.id = ahsp_components.catalog_item_id and c.user_id = auth.uid()
+      )
+    )
   );
 
 drop policy if exists "ahsp_components_update_own" on public.ahsp_components;
@@ -368,6 +385,13 @@ create policy "ahsp_components_update_own" on public.ahsp_components
     exists (
       select 1 from public.ahsp_analyses a
       where a.id = ahsp_components.analysis_id and a.user_id = auth.uid()
+    )
+    and (
+      ahsp_components.catalog_item_id is null
+      or exists (
+        select 1 from public.price_catalog c
+        where c.id = ahsp_components.catalog_item_id and c.user_id = auth.uid()
+      )
     )
   );
 
@@ -385,14 +409,23 @@ create policy "ahsp_components_delete_own" on public.ahsp_components
 -- Hak akses tabel
 -- ----------------------------------------------------------------------------
 
-revoke all on table public.price_catalog from anon;
-revoke all on table public.ahsp_analyses from anon;
+revoke all on table public.projects        from anon;
+revoke all on table public.rab_documents   from anon;
+revoke all on table public.rab_items       from anon;
+revoke all on table public.price_catalog   from anon;
+revoke all on table public.ahsp_analyses   from anon;
 revoke all on table public.ahsp_components from anon;
 
+grant select, insert, update, delete on table public.projects        to authenticated;
+grant select, insert, update, delete on table public.rab_documents   to authenticated;
+grant select, insert, update, delete on table public.rab_items       to authenticated;
 grant select, insert, update, delete on table public.price_catalog   to authenticated;
 grant select, insert, update, delete on table public.ahsp_analyses   to authenticated;
 grant select, insert, update, delete on table public.ahsp_components to authenticated;
 
+grant all on table public.projects        to service_role;
+grant all on table public.rab_documents   to service_role;
+grant all on table public.rab_items       to service_role;
 grant all on table public.price_catalog   to service_role;
 grant all on table public.ahsp_analyses   to service_role;
 grant all on table public.ahsp_components to service_role;

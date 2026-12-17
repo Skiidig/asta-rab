@@ -16,8 +16,8 @@ import {
   companyProfile,
   type CompanyProfile,
 } from "./profile";
-import { calculateItemAmount, calculateRabTotal } from "./rab-calc";
-import { buildDisplayRows } from "./rab-hierarchy";
+import { calculateItemAmount, calculateRabTotal, sanitizeNumber } from "./rab-calc";
+import { buildDisplayRows, hierarchyIndent } from "./rab-hierarchy";
 import { formatVolumeForDisplay } from "./volume-format";
 import { formatDate } from "./format";
 import type { CellDef } from "jspdf-autotable";
@@ -40,13 +40,9 @@ const LINE = { r: 203, g: 213, b: 225 };
 const ACCENT = { r: 30, g: 64, b: 120 };
 const STRIPE = { r: 248, g: 250, b: 252 };
 
-// Uang ditampilkan tanpa sen bila nilainya bulat, dan dengan maksimal dua
-// desimal bila memang ada pecahan (volume × harga dapat menghasilkan pecahan).
-// Ini menjaga jumlah seluruh baris tetap sama dengan total yang tercetak.
-const rupiahNumber = new Intl.NumberFormat("id-ID", {
-  minimumFractionDigits: 0,
-  maximumFractionDigits: 2,
-});
+// Uang ditampilkan tanpa sen bila nilainya bulat, dan dengan dua desimal bila
+// memang ada pecahan. Strategi ini sama dengan `formatIDRMoney` (format lewat
+// Intl lalu buang akhiran ",00") agar pembulatan tidak berbeda dari layar.
 const rupiahPrecise = new Intl.NumberFormat("id-ID", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -69,10 +65,8 @@ export function formatPdfVolume(
  * (`6.973.312,50`), sehingga nilai sen tidak tampil sebagai satu desimal.
  */
 function formatRupiah(value: number): string {
-  const rounded = Math.round(value * 100) / 100;
-  return Number.isInteger(rounded)
-    ? rupiahNumber.format(rounded)
-    : rupiahPrecise.format(rounded);
+  const formatted = rupiahPrecise.format(sanitizeNumber(value));
+  return formatted.endsWith(",00") ? formatted.slice(0, -3) : formatted;
 }
 
 /**
@@ -120,14 +114,6 @@ export interface RabPdfData {
   groupTotals: { label: string; amount: number }[];
 }
 
-/** Kedalaman indentasi uraian item mengikuti konteks hierarkinya. */
-function itemIndent(item: RabWorkItem): number {
-  if (item.itemGroupName) return 3;
-  if (item.subgroupName) return 2;
-  if (item.groupName) return 1;
-  return 0;
-}
-
 /**
  * Susun baris PDF dari item dokumen.
  *
@@ -172,11 +158,11 @@ export function buildRabPdfData(detail: RabDocumentDetail): RabPdfData {
       kind: "item",
       index: row.number,
       text: clampText(row.item.description, MAX_DESCRIPTION) || "Tanpa uraian",
-      volume: row.item.volume,
+      volume: sanitizeNumber(row.item.volume),
       unit: row.item.unit,
-      unitPrice: row.item.unitPrice,
+      unitPrice: sanitizeNumber(row.item.unitPrice),
       amount: calculateItemAmount(row.item),
-      indent: itemIndent(row.item),
+      indent: hierarchyIndent(row.item),
     });
   }
 
@@ -262,6 +248,8 @@ export interface RabPdfOptions {
 function drawCompanyIdentity(doc: PdfDocument, profile: CompanyProfile): number {
   const name = profile.name.trim();
   const contact = companyContactLine(profile);
+  // Sisakan ruang untuk nomor dokumen di kanan atas.
+  const maxWidth = CONTENT_WIDTH - 110;
   let y = MARGIN.top + 2;
 
   if (!name && !contact) return y;
@@ -270,16 +258,18 @@ function drawCompanyIdentity(doc: PdfDocument, profile: CompanyProfile): number 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(10.5);
     doc.setTextColor(INK.r, INK.g, INK.b);
-    doc.text(name, MARGIN.left, y);
-    y += 14;
+    const nameLines = doc.splitTextToSize(name, maxWidth);
+    doc.text(nameLines, MARGIN.left, y, { maxWidth });
+    y += Math.max(14, (nameLines.length - 1) * 12 + 14);
   }
 
   if (contact) {
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7.8);
     doc.setTextColor(MUTED.r, MUTED.g, MUTED.b);
-    doc.text(contact, MARGIN.left, y);
-    y += 11;
+    const contactLines = doc.splitTextToSize(contact, maxWidth);
+    doc.text(contactLines, MARGIN.left, y, { maxWidth });
+    y += Math.max(11, (contactLines.length - 1) * 9.5 + 11);
   }
 
   return y;
@@ -671,21 +661,77 @@ export function buildPdfBodyRows(rows: RabPdfRow[]): CellDef[][] {
   });
 }
 
+function measureLineCount(doc: PdfDocument, text: string, width: number): number {
+  const value = text || " ";
+  return Math.max(1, doc.splitTextToSize(value, Math.max(12, width)).length);
+}
+
+const SUBTOTAL_SPAN_WIDTH =
+  COLUMN_WIDTHS.no +
+  COLUMN_WIDTHS.description +
+  COLUMN_WIDTHS.volume +
+  COLUMN_WIDTHS.unit +
+  COLUMN_WIDTHS.price;
+
 /** Perkiraan tinggi satu baris tabel (untuk memutus halaman). */
 export function estimatePdfRowHeight(doc: PdfDocument, row: RabPdfRow): number {
   if (row.kind === "heading") {
-    return row.level === 0 ? 24 : row.level === 1 ? 22 : 20;
+    const level = row.level ?? 0;
+    const fontSize = level === 0 ? 9.6 : level === 1 ? 9.2 : 8.8;
+    const leftPadding = level === 0 ? 5 : level === 1 ? 12 : 22;
+    const base = level === 0 ? 24 : level === 1 ? 22 : 20;
+    const lines = measureLineCount(
+      doc,
+      row.text,
+      CONTENT_WIDTH - leftPadding - 5,
+    );
+    return base + (lines - 1) * fontSize * 1.15;
   }
-  if (row.kind === "subtotal") return 17;
-  if (row.kind === "grand_total") return 22;
 
-  const width = Math.max(
+  if (row.kind === "subtotal") {
+    const level = row.level ?? 0;
+    const fontSize = level === 0 ? 9 : level === 1 ? 8.6 : 8.4;
+    const lines = Math.max(
+      measureLineCount(doc, row.text, SUBTOTAL_SPAN_WIDTH - 10),
+      measureLineCount(doc, formatRupiah(row.amount ?? 0), COLUMN_WIDTHS.amount - 10),
+    );
+    return 17 + (lines - 1) * fontSize * 1.15;
+  }
+
+  if (row.kind === "grand_total") {
+    const lines = Math.max(
+      measureLineCount(doc, row.text, SUBTOTAL_SPAN_WIDTH - 10),
+      measureLineCount(doc, formatRupiah(row.amount ?? 0), COLUMN_WIDTHS.amount - 10),
+    );
+    return 22 + (lines - 1) * 9.6 * 1.15;
+  }
+
+  const descriptionWidth = Math.max(
     40,
     COLUMN_WIDTHS.description -
       DESCRIPTION_PADDING -
       Math.min(row.indent, MAX_INDENT) * INDENT_STEP,
   );
-  const lines = doc.splitTextToSize(row.text || " ", width).length;
+  const lines = Math.max(
+    measureLineCount(doc, row.text, descriptionWidth),
+    measureLineCount(
+      doc,
+      formatPdfVolume(row.volume ?? 0, row.unitPrice ?? 0, row.amount ?? 0),
+      COLUMN_WIDTHS.volume - 10,
+    ),
+    measureLineCount(doc, String(row.index ?? ""), COLUMN_WIDTHS.no - 10),
+    measureLineCount(doc, row.unit ?? "", COLUMN_WIDTHS.unit - 10),
+    measureLineCount(
+      doc,
+      formatRupiah(row.unitPrice ?? 0),
+      COLUMN_WIDTHS.price - 10,
+    ),
+    measureLineCount(
+      doc,
+      formatRupiah(row.amount ?? 0),
+      COLUMN_WIDTHS.amount - 10,
+    ),
+  );
 
   return lines * ITEM_LINE_HEIGHT + CELL_PADDING_Y + 2.5;
 }
@@ -793,6 +839,10 @@ export async function buildRabPdf(
   });
 
   const tableStartY = drawDocumentHeader(doc, detail, profile);
+  // Ukuran font tabel harus aktif sebelum paginasi agar splitTextToSize
+  // mengukur tinggi baris dengan skala yang benar.
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(ITEM_FONT_SIZE);
   const chunks = paginatePdfRows(doc, data.rows, tableStartY);
   let tableEndY = tableStartY;
 

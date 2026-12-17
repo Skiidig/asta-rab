@@ -28,7 +28,7 @@ import { ProjectStatusBadge } from "@/components/shared/status-badge";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toErrorMessage } from "@/lib/errors";
-import { formatDate, formatIDR } from "@/lib/format";
+import { formatDate, formatIDRMoney } from "@/lib/format";
 
 /**
  * Project detail: project metadata, its RAB documents, and the lifecycle
@@ -141,7 +141,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
           <DetailItem
             icon={Wallet}
             label="Estimasi anggaran"
-            value={formatIDR(totalRab)}
+            value={formatIDRMoney(totalRab)}
           />
         </dl>
       </section>
@@ -156,7 +156,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
         />
         <SummaryItem
           label="Total RAB"
-          value={formatIDR(totalRab)}
+          value={formatIDRMoney(totalRab)}
           className="col-span-2 border-t border-border sm:col-span-1 sm:border-t-0"
         />
       </div>

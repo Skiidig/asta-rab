@@ -42,7 +42,10 @@ export interface SavedItemLookup {
 }
 
 export interface SaveQueueOperations {
-  writeItem(itemId: string, patch: Partial<RabWorkItem>): Promise<void>;
+  writeItem(
+    itemId: string,
+    patch: Partial<RabWorkItem>,
+  ): Promise<RabWorkItem | null | void>;
   writeDocument(
     documentId: string,
     patch: SaveQueueDocumentPatch,
@@ -57,6 +60,8 @@ export interface SaveQueueOperations {
 
 export interface SaveQueueHandlers {
   onChanged?: (documentId: string) => void;
+  /** Baris tersimpan dari database (mis. setelah pembulatan numeric). */
+  onItemUpdated?: (documentId: string, item: RabWorkItem) => void;
   /** Item ditemukan lagi di server saat retry (insert sebelumnya berhasil). */
   onItemRecovered?: (documentId: string, item: RabWorkItem) => void;
   onItemDeleted?: (documentId: string, itemId: string) => void;
@@ -218,6 +223,15 @@ export class SaveQueue {
     });
   }
 
+  hasUnsavedChanges(): boolean {
+    return (
+      this.itemWrites.size > 0 ||
+      this.documentWrites.size > 0 ||
+      this.activeOps.size > 0 ||
+      this.failedOps.size > 0
+    );
+  }
+
   /* ---------------------------------------------------------------------- */
   /*  Item edits                                                            */
   /* ---------------------------------------------------------------------- */
@@ -269,8 +283,9 @@ export class SaveQueue {
       while (this.itemWrites.get(itemId) === entry) {
         const sentPatch = entry.patch;
         entry.patch = {};
+        let updated: RabWorkItem | null | void;
         try {
-          await this.ops.writeItem(itemId, sentPatch);
+          updated = await this.ops.writeItem(itemId, sentPatch);
         } catch (caught) {
           // Simpan patch yang gagal, dengan nilai terbaru tetap diutamakan.
           entry.patch = { ...sentPatch, ...entry.patch };
@@ -280,6 +295,9 @@ export class SaveQueue {
 
         if (this.itemWrites.get(itemId) !== entry) break;
         if (Object.keys(entry.patch).length === 0) {
+          if (updated) {
+            this.handlers.onItemUpdated?.(entry.documentId, updated);
+          }
           this.itemWrites.delete(itemId);
           break;
         }

@@ -56,7 +56,8 @@ const STATUS_BADGE: Partial<Record<ComparisonRow["status"], string>> = {
   comparison_only: "Hanya di pembanding",
 };
 
-function signedMoney(value: number): string {
+export function signedMoney(value: number): string {
+  if (Math.abs(value) < 0.005) return formatIDRMoney(0);
   if (value > 0) return `+${formatIDRMoney(value)}`;
   return formatIDRMoney(value);
 }

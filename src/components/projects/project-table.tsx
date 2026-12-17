@@ -12,7 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatDate, formatIDR } from "@/lib/format";
+import { formatDate, formatIDRMoney } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types";
 
@@ -88,7 +88,7 @@ export function ProjectTable({
                 {project.startDate ? formatDate(project.startDate) : "—"}
               </TableCell>
               <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
-                {formatIDR(project.totalRab)}
+                {formatIDRMoney(project.totalRab)}
               </TableCell>
               <TableCell>
                 <ProjectStatusBadge status={project.status} />

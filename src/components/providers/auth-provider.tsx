@@ -132,8 +132,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(async () => {
     const supabase = getSupabaseClient();
-    const { error } = await supabase.auth.signOut();
-    if (error) throw new Error(authErrorMessage(error));
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+        throw new Error(authErrorMessage(error));
+      }
+    } catch (caught) {
+      await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+      throw caught instanceof Error
+        ? caught
+        : new Error(authErrorMessage(caught));
+    }
   }, []);
 
   const metadata = (session?.user?.user_metadata ?? undefined) as

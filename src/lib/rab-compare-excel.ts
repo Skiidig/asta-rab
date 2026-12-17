@@ -2,6 +2,7 @@ import type { ComparisonResult, ComparisonRow } from "@/lib/rab-compare";
 import {
   applySheetSetup,
   loadXlsx,
+  sanitizeExcelText,
   styleCell,
   type CellStyle,
 } from "@/lib/rab-excel";
@@ -123,22 +124,22 @@ export async function buildComparisonWorkbook(
 
   const rows: unknown[][] = [
     ["Perbandingan Dokumen RAB", "", "", "", ""],
-    ["Proyek", input.projectName, "", "", ""],
+    ["Proyek", sanitizeExcelText(input.projectName), "", "", ""],
     [
       "Dokumen acuan",
-      `${input.baseline.title} · ${input.baseline.number}`,
+      sanitizeExcelText(`${input.baseline.title} · ${input.baseline.number}`),
       "",
       "",
       "",
     ],
     [
       "Dokumen pembanding",
-      `${input.comparison.title} · ${input.comparison.number}`,
+      sanitizeExcelText(`${input.comparison.title} · ${input.comparison.number}`),
       "",
       "",
       "",
     ],
-    ["Waktu ekspor", timestamp, "", "", ""],
+    ["Waktu ekspor", sanitizeExcelText(timestamp), "", "", ""],
     [
       "Catatan",
       "Laporan pada waktu ekspor — nilai mengikuti data tersimpan saat tombol Export ditekan.",
@@ -154,7 +155,7 @@ export async function buildComparisonWorkbook(
 
   for (const row of result.rows) {
     rows.push([
-      labelOf(row),
+      sanitizeExcelText(labelOf(row)),
       moneyOrBlank(row.baseline),
       moneyOrBlank(row.comparison),
       row.difference,
@@ -353,6 +354,7 @@ export async function buildComparisonWorkbook(
 
   sheet["!merges"] = [
     { s: { r: TITLE_ROW - 1, c: 0 }, e: { r: TITLE_ROW - 1, c: 4 } },
+    { s: { r: 1, c: 1 }, e: { r: 1, c: 4 } },
     { s: { r: 2, c: 1 }, e: { r: 2, c: 4 } },
     { s: { r: 3, c: 1 }, e: { r: 3, c: 4 } },
     { s: { r: 4, c: 1 }, e: { r: 4, c: 4 } },

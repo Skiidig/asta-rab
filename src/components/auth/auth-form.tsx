@@ -33,7 +33,7 @@ const COPY: Record<
 };
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const MIN_PASSWORD_LENGTH = 6;
+const MIN_PASSWORD_LENGTH = 8;
 
 /** Formulir masuk dan daftar. Satu komponen agar gayanya identik. */
 export function AuthForm({ mode }: { mode: AuthMode }) {

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ArrowUpRight, CalendarDays, FileText, MapPin } from "lucide-react";
 
 import { ProjectStatusBadge } from "@/components/shared/status-badge";
-import { formatDate, formatIDR } from "@/lib/format";
+import { formatDate, formatIDRMoney } from "@/lib/format";
 import type { Project } from "@/types";
 
 /**
@@ -46,7 +46,7 @@ export function ProjectCard({ project }: { project: Project }) {
         <div>
           <p className="text-[11px] text-muted-foreground">Total RAB</p>
           <p className="text-sm font-semibold text-foreground tabular-nums">
-            {formatIDR(project.totalRab)}
+            {formatIDRMoney(project.totalRab)}
           </p>
         </div>
         <Link

@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { useAuth } from "@/components/providers/auth-provider";
 
 import type { CatalogItemInput } from "@/lib/catalog";
 import { toErrorMessage } from "@/lib/errors";
@@ -28,17 +30,22 @@ function sortByName(items: CatalogItem[]) {
  * memastikan hanya katalog milik pengguna yang masuk.
  */
 export function useCatalog() {
+  const { user } = useAuth();
   const [items, setItems] = useState<CatalogItem[]>([]);
   const [status, setStatus] = useState<CatalogStatus>("loading");
   const [error, setError] = useState<string | null>(null);
+  const loadTokenRef = useRef(0);
 
   const load = useCallback(async () => {
+    const token = ++loadTokenRef.current;
     try {
       const data = await fetchCatalogItems();
+      if (loadTokenRef.current !== token) return;
       setItems(data);
       setStatus("ready");
       setError(null);
     } catch (caught) {
+      if (loadTokenRef.current !== token) return;
       setStatus("error");
       setError(toErrorMessage(caught, "Gagal memuat katalog harga."));
     }
@@ -54,9 +61,16 @@ export function useCatalog() {
     // Dijadwalkan di luar body effect agar tidak memicu cascading render
     // (react-hooks/set-state-in-effect).
     queueMicrotask(() => {
+      setItems([]);
+      setStatus("loading");
+      setError(null);
       void load();
     });
-  }, [load]);
+
+    return () => {
+      loadTokenRef.current += 1;
+    };
+  }, [load, user?.id]);
 
   const createItem = useCallback(async (input: CatalogItemInput) => {
     const created = await createCatalogItemRecord(input);

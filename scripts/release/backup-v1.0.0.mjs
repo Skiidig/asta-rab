@@ -71,9 +71,9 @@ try {
 
   const stamp = backup.capturedAt.replace(/[:.]/g, "-").replace("Z", "");
   const dir = path.join(process.cwd(), "artifacts", "release");
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, `backup-v1.0.0-${stamp}.json`);
-  fs.writeFileSync(file, JSON.stringify(backup, null, 2));
+  fs.writeFileSync(file, JSON.stringify(backup, null, 2), { mode: 0o600 });
 
   console.log(
     `Backup lengkap: ${total} baris, enam tabel cocok. ` +

@@ -155,6 +155,8 @@ interface DataContextValue {
   retryDocumentSave: (documentId: string) => Promise<void>;
   /** Kirim perubahan tertunda untuk satu dokumen dan tunggu hasilnya. */
   flushDocumentWrites: (documentId: string) => Promise<void>;
+  /** Flush antrean tulis lalu baca snapshot dokumen siap ekspor. */
+  getExportSnapshot: (documentId: string) => Promise<RabDocumentDetail | undefined>;
   getComparisonSnapshot: (
     baselineId: string,
     comparisonId: string,
@@ -199,8 +201,19 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const workspaceRef = useRef(workspace);
   const migrationDismissedRef = useRef(false);
+  const loadTokenRef = useRef(0);
+  const userIdRef = useRef<string | undefined>(user?.id);
   const [saveStates, setSaveStates] = useState<Record<string, DocumentSaveState>>({});
+  const saveStatesRef = useRef(saveStates);
   const queueRef = useRef<SaveQueue | null>(null);
+
+  useEffect(() => {
+    userIdRef.current = user?.id;
+  }, [user?.id]);
+
+  useEffect(() => {
+    saveStatesRef.current = saveStates;
+  }, [saveStates]);
 
   const commit = useCallback(
     (updater: (current: WorkspaceData) => WorkspaceData) => {
@@ -220,20 +233,25 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
    * loading phase (a retry click) use `refresh` below.
    */
   const load = useCallback(async () => {
+    const token = ++loadTokenRef.current;
     try {
       const data = await fetchWorkspace();
+      if (loadTokenRef.current !== token) return;
+
       workspaceRef.current = data;
       setWorkspace(data);
       setStatus("ready");
       setError(null);
 
       if (!migrationDismissedRef.current) {
-        setMigration(getLegacyMigrationSummary());
+        setMigration(getLegacyMigrationSummary(userIdRef.current));
       }
     } catch (caught) {
+      if (loadTokenRef.current !== token) return;
+
       const message = toErrorMessage(
         caught,
-        "Gagal memuat data dari Supabase.",
+        "Gagal memuat data. Silakan coba lagi.",
       );
       workspaceRef.current = EMPTY_WORKSPACE;
       setWorkspace(EMPTY_WORKSPACE);
@@ -250,12 +268,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, [load]);
 
   /**
-   * Buang data milik pengguna sebelumnya saat sesi berakhir, supaya workspace
-   * orang lain tidak pernah tertinggal di layar (RLS tetap menolak query-nya,
-   * tetapi state klien harus ikut bersih).
+   * Buang data milik pengguna sebelumnya saat sesi berakhir atau berpindah akun,
+   * supaya workspace orang lain tidak pernah tertinggal di layar atau ditimpa
+   * oleh respons jaringan yang terlambat.
    */
   const reset = useCallback(() => {
+    loadTokenRef.current += 1;
+    migrationDismissedRef.current = false;
     queueRef.current?.clearAll();
+    saveStatesRef.current = {};
     setSaveStates({});
 
     workspaceRef.current = EMPTY_WORKSPACE;
@@ -267,10 +288,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (authStatus === "authenticated") {
-      // Scheduled outside the effect body: `load` updates state, and a
+      // Scheduled outside the effect body: `reset` + `load` update state, and a
       // synchronous state update inside an effect triggers a cascading render
       // (react-hooks/set-state-in-effect).
       queueMicrotask(() => {
+        reset();
         void load();
       });
       return;
@@ -288,8 +310,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
    * failed background item write so the UI reflects what is actually stored.
    */
   const resync = useCallback(async () => {
+    const token = ++loadTokenRef.current;
     try {
       const data = await fetchWorkspace();
+      if (loadTokenRef.current !== token) return;
+
       workspaceRef.current = data;
       setWorkspace(data);
       setStatus("ready");
@@ -347,7 +372,37 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             ) {
               return previous;
             }
-            return { ...previous, [documentId]: next };
+            const updated = { ...previous, [documentId]: next };
+            saveStatesRef.current = updated;
+            return updated;
+          });
+        },
+        onItemUpdated: (documentId, updated) => {
+          commit((state) => {
+            const items = state.items[documentId];
+            const current = items?.find((entry) => entry.id === updated.id);
+            if (!items || !current) return state;
+            if (
+              current.description === updated.description &&
+              current.volume === updated.volume &&
+              current.unit === updated.unit &&
+              current.unitPrice === updated.unitPrice &&
+              current.groupName === updated.groupName &&
+              current.subgroupName === updated.subgroupName &&
+              current.itemGroupName === updated.itemGroupName &&
+              current.sortOrder === updated.sortOrder
+            ) {
+              return state;
+            }
+            return {
+              ...state,
+              items: {
+                ...state.items,
+                [documentId]: items.map((entry) =>
+                  entry.id === updated.id ? updated : entry,
+                ),
+              },
+            };
           });
         },
         onItemRecovered: appendWorkItem,
@@ -434,6 +489,14 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     [flushAndReadWorkspace],
   );
 
+  const getExportSnapshot = useCallback(
+    async (documentId: string) => {
+      const snapshot = await flushAndReadWorkspace([documentId]);
+      return readDocumentDetail(snapshot, documentId);
+    },
+    [flushAndReadWorkspace],
+  );
+
   const getComparisonSnapshot = useCallback(
     async (baselineId: string, comparisonId: string) => {
       const snapshot = await flushAndReadWorkspace([baselineId, comparisonId]);
@@ -450,12 +513,24 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const handleVisibilityChange = () => {
       if (document.visibilityState === "hidden") flushPendingWrites();
     };
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      const hasUnsaved =
+        Boolean(queueRef.current?.hasUnsavedChanges()) ||
+        Object.values(saveStatesRef.current).some(
+          (entry) => entry.phase !== "saved",
+        );
+      if (!hasUnsaved) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
 
     window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("beforeunload", handleBeforeUnload);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
       window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       flushPendingWrites();
     };
@@ -730,10 +805,57 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         throw new Error("Dokumen RAB tidak ditemukan.");
       }
 
+      const queue = getQueue();
+      const existing = workspaceRef.current.items[documentId] ?? [];
+      const legacyDocument =
+        existing.length > 0 &&
+        existing.every((item) => typeof item.sortOrder !== "number");
+      const requestedSort =
+        typeof preset?.sortOrder === "number" && Number.isFinite(preset.sortOrder)
+          ? Math.trunc(preset.sortOrder)
+          : null;
+
+      let nextPreset: WorkItemPreset = preset ?? {};
+
+      // Dokumen legacy tidak memiliki sort_order. Saat menyisipkan item baru,
+      // inisialisasi nomor urut secara berurutan untuk item lama + baru agar
+      // posisi sisip (termasuk di tengah blok heading) tersimpan konsisten.
+      if (legacyDocument && requestedSort !== null) {
+        const targetRank = Math.min(Math.max(requestedSort, 1), existing.length + 1);
+        const updates = new Map<string, number>();
+        existing.forEach((item, index) => {
+          const position = index + 1;
+          const sortOrder = position < targetRank ? position : position + 1;
+          updates.set(item.id, sortOrder);
+        });
+
+        commit((state) => {
+          const items = state.items[documentId];
+          if (!items) return state;
+          return {
+            ...state,
+            items: {
+              ...state.items,
+              [documentId]: items.map((item) =>
+                updates.has(item.id)
+                  ? { ...item, sortOrder: updates.get(item.id) }
+                  : item,
+              ),
+            },
+          };
+        });
+
+        for (const [itemId, sortOrder] of updates) {
+          queue.updateItem(documentId, itemId, { sortOrder });
+        }
+
+        nextPreset = { ...nextPreset, sortOrder: targetRank };
+      }
+
       // ID item dibuat sekali di antrean dan dipakai ulang saat retry.
-      return getQueue().addItem(documentId, preset ?? {});
+      return queue.addItem(documentId, nextPreset);
     },
-    [getQueue],
+    [commit, getQueue],
   );
 
   /**
@@ -787,8 +909,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           ) ?? created
         );
       } catch (caught) {
-        // Jangan tinggalkan dokumen setengah jadi.
-        await deleteDocumentRecord(created.id).catch(() => {});
+        // Jangan tinggalkan dokumen setengah jadi; laporkan bila rollback
+        // otomatis juga gagal agar pengguna dapat menghapusnya manual.
+        try {
+          await deleteDocumentRecord(created.id);
+        } catch (rollbackError) {
+          throw new Error(
+            `${toErrorMessage(caught)} Dokumen parsial "${created.title}" (${created.number}) gagal dihapus otomatis (${toErrorMessage(rollbackError)}); hapus manual sebelum mencoba lagi.`,
+          );
+        }
         throw caught;
       }
     },
@@ -866,7 +995,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     }
 
     const result = await migrateLegacySnapshot(snapshot);
-    const markerSaved = markLegacyMigrationComplete(result);
+    const markerSaved = markLegacyMigrationComplete(result, userIdRef.current);
 
     migrationDismissedRef.current = true;
     setMigration(null);
@@ -903,6 +1032,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       getDocumentSaveState,
       retryDocumentSave,
       flushDocumentWrites,
+      getExportSnapshot,
       getComparisonSnapshot,
     }),
     [
@@ -932,6 +1062,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       getDocumentSaveState,
       retryDocumentSave,
       flushDocumentWrites,
+      getExportSnapshot,
       getComparisonSnapshot,
     ],
   );

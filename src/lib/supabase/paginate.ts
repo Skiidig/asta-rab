@@ -11,11 +11,9 @@
  * pernah menerima data parsial sebagai "berhasil".
  */
 
-export interface PageError {
-  message?: string;
-  details?: string;
-  hint?: string;
-}
+import { mapSupabaseError, type SupabaseErrorLike } from "./errors";
+
+export type PageError = SupabaseErrorLike;
 
 export interface PageResponse<T> {
   data: T[] | null;
@@ -31,12 +29,6 @@ export interface FetchAllPagesOptions {
 
 /** 500 baris: aman di bawah batas default PostgREST (1000). */
 export const DEFAULT_PAGE_SIZE = 500;
-
-function describe(error: PageError): string {
-  return [error.message, error.details, error.hint]
-    .filter((part): part is string => Boolean(part && part.trim()))
-    .join(" — ");
-}
 
 export async function fetchAllPages<T>(
   label: string,
@@ -60,10 +52,7 @@ export async function fetchAllPages<T>(
     const { data, error } = await fetchPage(from, from + pageSize - 1);
 
     if (error) {
-      const detail = describe(error);
-      throw new Error(
-        `Gagal memuat ${label} (halaman ${page + 1}).${detail ? ` ${detail}` : ""}`,
-      );
+      throw mapSupabaseError(`Gagal memuat ${label} (halaman ${page + 1})`, error);
     }
 
     const batch = data ?? [];

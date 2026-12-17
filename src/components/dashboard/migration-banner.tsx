@@ -73,8 +73,8 @@ export function MigrationBanner() {
               {countLabel(migration.projectCount, "proyek", "proyek")},{" "}
               {countLabel(migration.documentCount, "dokumen RAB", "dokumen RAB")},{" "}
               {countLabel(migration.itemCount, "item pekerjaan", "item pekerjaan")}{" "}
-              dari versi localStorage dapat disalin ke Supabase. Data asli di
-              browser tidak akan dihapus.
+              dari versi localStorage dapat disalin ke akun Anda. Setelah
+              migrasi berhasil, salinan lokal lama di browser akan dibersihkan.
             </p>
           </div>
         </div>
@@ -107,9 +107,10 @@ export function MigrationBanner() {
             {migration.projectCount} proyek, {migration.documentCount} dokumen
             RAB, dan {migration.itemCount} item pekerjaan akan{" "}
             <span className="font-medium text-foreground">ditambahkan</span> ke
-            database. Data lama di localStorage tetap tersimpan sebagai cadangan.
-            {" "}Jika migrasi gagal di tengah proses, data yang sudah masuk akan
-            dibatalkan otomatis.
+            akun Anda. Setelah berhasil, salinan lokal lama di browser akan
+            dibersihkan agar tidak terlihat akun lain. Jika migrasi gagal di
+            tengah proses, data yang sudah masuk akan dibatalkan otomatis dan
+            data lokal tetap utuh.
           </>
         }
         confirmLabel="Ya, migrasikan"

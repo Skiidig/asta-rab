@@ -1,9 +1,9 @@
 /**
  * Terjemahan pesan error Supabase Auth ke bahasa Indonesia.
  *
- * Supabase mengembalikan pesan berbahasa Inggris; pengguna aplikasi ini
- * berbahasa Indonesia, jadi pesan yang dikenal dipetakan. Pesan yang tidak
- * dikenal diteruskan apa adanya agar tidak ada informasi yang hilang.
+ * Supabase mengembalikan pesan berbahasa Inggris; pesan yang dikenal dipetakan
+ * ke bahasa Indonesia dan error tak dikenal dijaga agar tidak membocorkan
+ * detail internal autentikasi ke pengguna akhir.
  */
 
 interface MappedError {
@@ -23,11 +23,12 @@ const MAPPED_ERRORS: MappedError[] = [
   },
   {
     match: /user already registered/i,
-    message: "Email ini sudah terdaftar. Silakan masuk.",
+    message:
+      "Pendaftaran tidak dapat dilanjutkan. Jika email sudah terdaftar, silakan masuk.",
   },
   {
     match: /password should be at least \d+ characters/i,
-    message: "Password terlalu pendek (minimal 6 karakter).",
+    message: "Password terlalu pendek (minimal 8 karakter).",
   },
   {
     match: /unable to validate email address|invalid email/i,
@@ -71,5 +72,9 @@ export function authErrorMessage(error: unknown): string {
     if (mapped.match.test(raw)) return mapped.message;
   }
 
-  return raw;
+  if (process.env.NODE_ENV === "development") {
+    console.error("[auth] unmapped error:", raw);
+  }
+
+  return "Autentikasi gagal. Periksa kembali data Anda lalu coba lagi.";
 }

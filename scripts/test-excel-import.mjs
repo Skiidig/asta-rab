@@ -1120,3 +1120,386 @@ test("buildRabWorkbook export/import round-trip with 0, 1, and 2 items", async (
     assert.equal(guard.canImport, count > 0);
   }
 });
+
+test("parseWorkbookFile rejects unsupported extensions, spoofed magic bytes, and excessive sheets", async () => {
+  const csvBytes = new TextEncoder().encode("No,Uraian,Volume,Harga\n1,Beton,1,1000");
+  const makeRawFile = (name, bytes) => ({
+    name,
+    size: bytes.byteLength,
+    async arrayBuffer() {
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    },
+  });
+
+  await assert.rejects(
+    parseWorkbookFile(makeRawFile("boq.csv", csvBytes)),
+    /Format berkas tidak didukung/,
+  );
+
+  await assert.rejects(
+    parseWorkbookFile(makeRawFile("spoofed.xlsx", csvBytes)),
+    /bukan format Excel/,
+  );
+
+  const manySheets = XLSX.utils.book_new();
+  for (let index = 1; index <= 26; index += 1) {
+    XLSX.utils.book_append_sheet(manySheets, XLSX.utils.aoa_to_sheet([["A"]]), `S${index}`);
+  }
+  await assert.rejects(
+    parseWorkbookFile(makeMockExcelFile(manySheets, "many.xlsx")),
+    /terlalu banyak sheet/i,
+  );
+});
+
+test("sanitizeExcelText neutralizes formula injection in RAB Excel export and escapes sheet XML", async () => {
+  const { sanitizeExcelText, applySheetSetup } = rabExcel;
+  const { unzipSync, strFromU8 } = rootRequire(path.join(repoRoot, "node_modules/fflate"));
+
+  assert.equal(sanitizeExcelText("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+  assert.equal(sanitizeExcelText("+SUM(A1:A2)"), "'+SUM(A1:A2)");
+  assert.equal(sanitizeExcelText("-1+1"), "'-1+1");
+  assert.equal(sanitizeExcelText("@HYPERLINK()"), "'@HYPERLINK()");
+  assert.equal(sanitizeExcelText("\t=1+1"), "'\t=1+1");
+  assert.equal(sanitizeExcelText("—"), "—");
+  assert.equal(sanitizeExcelText("Beton K-250"), "Beton K-250");
+
+  const wb = await buildRabWorkbook(
+    {
+      id: "rab-sec",
+      number: "RAB-2026-SEC",
+      title: "RAB Security",
+      projectId: "proj-sec",
+      projectName: "=HYPERLINK(\"https://evil.example\")",
+      client: "+Klien Formula",
+      location: "-Lokasi Formula",
+      date: "2026-11-22",
+      createdAt: "2026-11-22T00:00:00Z",
+      itemCount: 1,
+      total: 1000,
+      items: [
+        {
+          id: "sec-1",
+          description: "=1+1",
+          volume: 1,
+          unit: "@m2",
+          unitPrice: 1000,
+          groupName: "=GROUP",
+        },
+      ],
+    },
+    { name: "=PT Evil", address: "", phone: "", email: "", currency: "IDR" },
+  );
+
+  const sheet = wb.Sheets["RAB"];
+  const stringValues = Object.entries(sheet)
+    .filter(([key]) => !key.startsWith("!"))
+    .map(([, cell]) => cell)
+    .filter((cell) => cell && cell.t === "s")
+    .map((cell) => String(cell.v));
+
+  assert.ok(stringValues.includes("'=PT Evil"));
+  assert.ok(stringValues.includes("'=HYPERLINK(\"https://evil.example\")"));
+  assert.ok(stringValues.includes("'+Klien Formula"));
+  assert.ok(stringValues.includes("'-Lokasi Formula"));
+  assert.ok(stringValues.includes("'=GROUP"));
+  assert.ok(stringValues.includes("'=1+1"));
+  assert.ok(stringValues.includes("'@m2"));
+
+  const raw = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  const patched = await applySheetSetup(raw, {
+    sheetName: "RAB & <Test>",
+    headerRow: 9,
+    firstTableRow: 10,
+  });
+  const unzipped = unzipSync(new Uint8Array(patched));
+  const workbookXml = strFromU8(unzipped["xl/workbook.xml"]);
+  assert.ok(workbookXml.includes("&apos;RAB &amp; &lt;Test&gt;&apos;!$9:$9"));
+});
+
+test("H5 regression: group -> item_group without subgroup is promoted to subgroup in import, tree, and display", () => {
+  const matrix = [
+    ["No", "Uraian Pekerjaan", "Volume", "Satuan", "Harga Satuan", "Jumlah Harga"],
+    ["I", "PEKERJAAN STRUKTUR", null, null, null, null],
+    ["1", "Pekerjaan Beton Bertulang", null, null, null, null],
+    [1, "Beton Kolom", 2, "m3", 1000000, 2000000],
+    [2, "Beton Balok", 1, "m3", 1000000, 1000000],
+  ];
+
+  const mapping = mapColumns(resolveHeader(matrix, 0).labels);
+  const plan = classifyImportMatrix(matrix, mapping, 0);
+
+  assert.equal(plan.codeColumn, 0);
+  assert.equal(plan.rows.find((row) => row.rowNumber === 3)?.kind, "subgroup");
+  assert.equal(plan.counts.subgroup, 1);
+  assert.equal(plan.counts.item_group, 0);
+
+  for (const row of plan.items) {
+    assert.equal(row.groupName, "I PEKERJAAN STRUKTUR");
+    assert.equal(row.subgroupName, "1 Pekerjaan Beton Bertulang");
+    assert.equal(row.itemGroupName, null);
+  }
+
+  assert.deepEqual(
+    excelImport.buildStructureTree(plan.items).map((node) => [
+      node.level,
+      node.label,
+      node.itemCount,
+    ]),
+    [
+      [1, "I PEKERJAAN STRUKTUR", 2],
+      [2, "1 Pekerjaan Beton Bertulang", 2],
+    ],
+  );
+
+  // Raw tree rows with only group + itemGroupName also normalize consistently.
+  const rawTree = excelImport.buildStructureTree([
+    { groupName: "G", subgroupName: null, itemGroupName: "IG", amount: 100 },
+  ]);
+  assert.deepEqual(
+    rawTree.map((node) => [node.level, node.label, node.subtotal]),
+    [
+      [1, "G", 100],
+      [2, "IG", 100],
+    ],
+  );
+
+  const hierarchy = loadTsModule(path.join(repoRoot, "src/lib/rab-hierarchy.ts"));
+  const displayRows = hierarchy.buildDisplayRows(plan.items);
+  assert.deepEqual(
+    displayRows
+      .filter((row) => row.kind === "heading")
+      .map((row) => [row.depth, row.label]),
+    [
+      [0, "I PEKERJAAN STRUKTUR"],
+      [1, "1 Pekerjaan Beton Bertulang"],
+    ],
+  );
+  assert.equal(hierarchy.hierarchyIndent(plan.items[0]), 2);
+});
+
+test("H6 regression: total/subtotal patterns match description and valid numeric rows remain items", () => {
+  const matrix = [
+    ["No", "Uraian Pekerjaan", "Volume", "Satuan", "Harga Satuan", "Jumlah Harga"],
+    ["I", "PEKERJAAN STRUKTUR", null, null, null, null],
+    [1, "TOTAL BETON STRUCTURE", 2, "m3", 1000000, 2000000],
+    [2, "Item Biasa", 3, "m3", 500000, 1500000],
+    ["99", "SUBTOTAL PEKERJAAN", null, null, null, 3500000],
+    ["100", "GRAND TOTAL", null, null, null, 3500000],
+  ];
+
+  const mapping = mapColumns(resolveHeader(matrix, 0).labels);
+  const plan = classifyImportMatrix(matrix, mapping, 0);
+
+  // Code column exists, so old label-based match ("99 SUBTOTAL ...") failed.
+  assert.equal(plan.codeColumn, 0);
+  assert.equal(plan.rows.find((row) => row.rowNumber === 3)?.kind, "item");
+  assert.equal(plan.rows.find((row) => row.rowNumber === 5)?.kind, "subtotal");
+  assert.equal(plan.rows.find((row) => row.rowNumber === 6)?.kind, "total");
+  assert.deepEqual(plan.items.map((row) => row.rowNumber), [3, 4]);
+  assert.equal(plan.subtotalChecks.length, 2);
+});
+
+test("H6 regression: ignored PPN/Diskon/Pembulatan rows are recorded in plan.notes", () => {
+  const matrix = [
+    ["No", "Uraian Pekerjaan", "Volume", "Satuan", "Harga Satuan", "Jumlah Harga"],
+    ["I", "PEKERJAAN STRUKTUR", null, null, null, null],
+    [1, "Item A", 2, "m2", 100000, 200000],
+    ["", "Diskon 5%", null, null, null, 10000],
+    ["", "Pembulatan", null, null, null, 500],
+    ["", "GRAND TOTAL", null, null, null, 200500],
+    ["", "PPN 11%", null, null, null, 22055],
+  ];
+
+  const mapping = mapColumns(resolveHeader(matrix, 0).labels);
+  const plan = classifyImportMatrix(matrix, mapping, 0);
+
+  assert.equal(plan.items.length, 1);
+  for (const rowNumber of [4, 5, 7]) {
+    assert.equal(plan.rows.find((row) => row.rowNumber === rowNumber)?.kind, "note");
+    assert.ok(
+      plan.notes.some(
+        (note) => note.rowNumber === rowNumber && /diabaikan/i.test(note.message),
+      ),
+      `expected note for admin row ${rowNumber}`,
+    );
+  }
+  assert.ok(plan.notes.some((note) => note.rowNumber === 4 && /Diskon/i.test(note.message)));
+  assert.ok(plan.notes.some((note) => note.rowNumber === 5 && /Pembulatan/i.test(note.message)));
+  assert.ok(plan.notes.some((note) => note.rowNumber === 7 && /PPN/i.test(note.message)));
+});
+
+test("M9 regression: switching GROUP resets local sinceSubtotal scope", () => {
+  const matrix = [
+    ["No", "Uraian Pekerjaan", "Volume", "Satuan", "Harga Satuan", "Jumlah Harga"],
+    ["I", "GROUP A", null, null, null, null],
+    [1, "Item A", 2, "m2", 100000, 200000],
+    ["II", "GROUP B", null, null, null, null],
+    ["", "SUBTOTAL", null, null, null, 0],
+  ];
+
+  const mapping = mapColumns(resolveHeader(matrix, 0).labels);
+  const plan = classifyImportMatrix(matrix, mapping, 0);
+  assert.equal(plan.subtotalChecks.length, 1);
+  assert.equal(plan.subtotalChecks[0].computedValue, 0);
+  assert.equal(plan.subtotalChecks[0].difference, 0);
+  assert.equal(hasSubtotalWarning(plan.subtotalChecks[0]), false);
+});
+
+test("M9 regression: parseWorkbookFile flags sheets exceeding row or column limits", async () => {
+  const wideRow = Array.from({ length: 101 }, (_, index) => `C${index}`);
+  const wideWorkbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wideWorkbook, XLSX.utils.aoa_to_sheet([wideRow]), "Wide");
+  XLSX.utils.book_append_sheet(
+    wideWorkbook,
+    XLSX.utils.aoa_to_sheet([["A", "B"], [1, 2]]),
+    "Small",
+  );
+
+  const parsedWide = await parseWorkbookFile(makeMockExcelFile(wideWorkbook, "wide.xlsx"));
+  assert.equal(parsedWide.sheetTruncated["Wide"], true);
+  assert.equal(parsedWide.sheetTruncated["Small"], false);
+  assert.ok(parsedWide.sheets["Wide"][0].length <= excelImport.MAX_SHEET_COLS);
+
+  const tallRows = Array.from({ length: excelImport.MAX_SHEET_ROWS + 2 }, (_, index) => [
+    index,
+    `row-${index}`,
+  ]);
+  const tallWorkbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(tallWorkbook, XLSX.utils.aoa_to_sheet(tallRows), "Tall");
+  const parsedTall = await parseWorkbookFile(makeMockExcelFile(tallWorkbook, "tall.xlsx"));
+  assert.equal(parsedTall.sheetTruncated["Tall"], true);
+  assert.ok(parsedTall.sheets["Tall"].length <= excelImport.MAX_SHEET_ROWS);
+});
+
+test("H4 regression: Excel SUM formulas chunk arguments to at most 250 per SUM", async () => {
+  const ranges = Array.from({ length: 260 }, (_, index) => `F${index + 1}`).join(",");
+  const formula = rabExcel.buildExcelSumFormula(ranges);
+  const parts = formula.split("+");
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0].split(",").length, 250);
+  assert.equal(parts[1].split(",").length, 10);
+  assert.ok(parts.every((part) => part.startsWith("SUM(") && part.endsWith(")")));
+  assert.equal(rabExcel.buildExcelSumFormula(""), null);
+
+  const items = Array.from({ length: 260 }, (_, index) => ({
+    id: `item-${index}`,
+    description: `Pekerjaan ${index}`,
+    volume: 1,
+    unit: "m2",
+    unitPrice: 1000,
+    groupName: `G${index}`,
+  }));
+  const wb = await buildRabWorkbook({
+    id: "rab-big",
+    number: "RAB-2026-BIG",
+    title: "RAB Besar",
+    projectId: "proj-big",
+    projectName: "Proyek Besar",
+    client: "Klien",
+    location: "Jakarta",
+    date: "2026-11-22",
+    createdAt: "2026-11-22T00:00:00Z",
+    itemCount: items.length,
+    total: 260000,
+    items,
+  });
+
+  const sheet = wb.Sheets["RAB"];
+  const grandTotalAddress = Object.keys(sheet).find(
+    (address) =>
+      !address.startsWith("!") &&
+      sheet[address] &&
+      sheet[address].v === "GRAND TOTAL",
+  );
+  assert.ok(grandTotalAddress);
+  const rowNumber = grandTotalAddress.match(/\d+/)[0];
+  const formulaCell = sheet[`F${rowNumber}`];
+  assert.ok(typeof formulaCell?.f === "string");
+  assert.ok(formulaCell.f.includes("+SUM("), "expected chunked grand total formula");
+  for (const call of formulaCell.f.match(/SUM\([^)]*\)/g) ?? []) {
+    assert.ok(call.split(",").length <= 250);
+  }
+});
+
+test("M11/L7 regression: Excel formats avoid dangling decimals, headers show (Rp), and C/E cells sanitize invalid values", async () => {
+  const wb = await buildRabWorkbook(
+    {
+      id: "rab-fmt",
+      number: "RAB-2026-FMT",
+      title: "RAB Format",
+      projectId: "proj-fmt",
+      projectName: "Proyek Format",
+      client: "Klien",
+      location: "Jakarta",
+      date: "2026-11-22",
+      createdAt: "2026-11-22T00:00:00Z",
+      itemCount: 3,
+      total: 2053.25,
+      items: [
+        { id: "f1", description: "Angka Bulat", volume: 2, unit: "m2", unitPrice: 1000 },
+        { id: "f2", description: "Angka Pecahan", volume: 1.5, unit: "m3", unitPrice: 35.5 },
+        { id: "f3", description: "Angka Negatif", volume: -2, unit: "m2", unitPrice: -100 },
+      ],
+    },
+    { name: "", address: "", phone: "", email: "", currency: "IDR" },
+  );
+
+  const sheet = wb.Sheets["RAB"];
+  assert.ok(
+    Object.keys(sheet).some((address) => sheet[address]?.v === "Harga Satuan (Rp)"),
+  );
+  assert.ok(
+    Object.keys(sheet).some((address) => sheet[address]?.v === "Jumlah Harga (Rp)"),
+  );
+
+  const rowOf = (description) => {
+    const address = Object.keys(sheet).find(
+      (key) => !key.startsWith("!") && sheet[key]?.v === description,
+    );
+    assert.ok(address, `row for ${description} not found`);
+    return Number(address.match(/\d+/)[0]);
+  };
+
+  const integerRow = rowOf("Angka Bulat");
+  const decimalRow = rowOf("Angka Pecahan");
+  const invalidRow = rowOf("Angka Negatif");
+
+  assert.equal(sheet[`C${integerRow}`].z, "#,##0");
+  assert.equal(sheet[`E${integerRow}`].z, "#,##0");
+  assert.equal(sheet[`C${decimalRow}`].z, "#,##0.######");
+  assert.equal(sheet[`E${decimalRow}`].z, "#,##0.00");
+
+  // Negative volume/price cells are sanitized to 0 instead of written raw.
+  assert.equal(sheet[`C${invalidRow}`].v, 0);
+  assert.equal(sheet[`E${invalidRow}`].v, 0);
+  assert.equal(sheet[`F${invalidRow}`].v, 0);
+});
+
+test("L7 regression: comparison workbook merges the Proyek metadata row label across B:E", async () => {
+  const comparisonExcel = loadTsModule(
+    path.join(repoRoot, "src/lib/rab-compare-excel.ts"),
+  );
+  const workbook = await comparisonExcel.buildComparisonWorkbook({
+    projectName: "Proyek Perbandingan",
+    baseline: { title: "Acuan", number: "RAB-2026-A" },
+    comparison: { title: "Pembanding", number: "RAB-2026-B" },
+    result: {
+      rows: [],
+      baselineItems: 0,
+      comparisonItems: 0,
+      itemDelta: 0,
+      baselineTotal: 0,
+      comparisonTotal: 0,
+      difference: 0,
+      percent: null,
+      direction: "same",
+    },
+  });
+  const sheet = workbook.Sheets["Perbandingan"];
+  assert.ok(
+    sheet["!merges"].some(
+      (merge) =>
+        merge.s.r === 1 && merge.s.c === 1 && merge.e.r === 1 && merge.e.c === 4,
+    ),
+  );
+});

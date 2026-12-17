@@ -34,7 +34,7 @@ import {
   type CatalogItemInput,
 } from "@/lib/catalog";
 import { toErrorMessage } from "@/lib/errors";
-import { formatIDR } from "@/lib/format";
+import { formatIDRMoney } from "@/lib/format";
 import type { CatalogItem } from "@/types";
 
 /**
@@ -227,7 +227,7 @@ export function CatalogView() {
                         {item.unit}
                       </TableCell>
                       <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
-                        {formatIDR(item.unitPrice)}
+                        {formatIDRMoney(item.unitPrice)}
                       </TableCell>
                       <TableCell className="pr-3">
                         <div className="flex items-center justify-end gap-1">

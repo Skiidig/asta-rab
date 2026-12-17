@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Building2, Check, Monitor, Moon, Save, Sun, UserRound } from "lucide-react";
 import { toast } from "sonner";
 
@@ -92,6 +92,18 @@ export function SettingsView() {
     trimmedName !== baseline.name.trim() ||
     JSON.stringify(normalizedCompany) !==
       JSON.stringify(normalizeCompany(baseline.company));
+
+  useEffect(() => {
+    if (!dirty) return;
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [dirty]);
 
   const nameError =
     trimmedName.length < 2 ? "Nama tampilan minimal 2 karakter." : null;

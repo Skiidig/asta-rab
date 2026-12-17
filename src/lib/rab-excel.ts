@@ -1,11 +1,11 @@
-import { calculateItemAmount, calculateRabTotal } from "./rab-calc";
+import { calculateItemAmount, calculateRabTotal, sanitizeNumber } from "./rab-calc";
 import { formatDate } from "./format";
 import {
   companyContactLine,
   companyProfile,
   type CompanyProfile,
 } from "./profile";
-import { buildDisplayRows } from "./rab-hierarchy";
+import { buildDisplayRows, hierarchyIndent } from "./rab-hierarchy";
 import type { RabDocumentDetail, RabWorkItem } from "../types";
 
 /**
@@ -38,10 +38,37 @@ const BORDER_THIN = {
   right: { style: "thin", color: { rgb: COLOR.border } },
 } as const;
 
-const MONEY_FORMAT = "#,##0.##";
-// Presisi volume mengikuti nilai tersimpan (hingga 6 desimal); trailing zero
-// disembunyikan Excel, jadi 0,9375 tetap terbaca 0,9375.
-const VOLUME_FORMAT = "#,##0.######";
+// Format uang bilangan bulat vs pecahan: menghindari koma desimal menggantung
+// pada integer (format `#,##0.##` menampilkan pemisah desimal tanpa digit).
+const MONEY_FORMAT_INTEGER = "#,##0";
+const MONEY_FORMAT_DECIMAL = "#,##0.00";
+const VOLUME_FORMAT_INTEGER = "#,##0";
+const VOLUME_FORMAT_DECIMAL = "#,##0.######";
+
+function moneyFormatFor(value: number) {
+  return Number.isInteger(value) ? MONEY_FORMAT_INTEGER : MONEY_FORMAT_DECIMAL;
+}
+
+function volumeFormatFor(value: number) {
+  return Number.isInteger(value) ? VOLUME_FORMAT_INTEGER : VOLUME_FORMAT_DECIMAL;
+}
+
+const MAX_SUM_ARGUMENTS = 250;
+
+/**
+ * Formula SUM yang aman untuk banyak rentang: Excel membatasi 255 argumen
+ * per fungsi, jadi argumen dipecah menjadi beberapa SUM yang dijumlahkan.
+ */
+export function buildExcelSumFormula(ranges: string): string | null {
+  const args = ranges.split(",").filter(Boolean);
+  if (args.length === 0) return null;
+
+  const chunks: string[] = [];
+  for (let index = 0; index < args.length; index += MAX_SUM_ARGUMENTS) {
+    chunks.push(`SUM(${args.slice(index, index + MAX_SUM_ARGUMENTS).join(",")})`);
+  }
+  return chunks.join("+");
+}
 
 const COLUMNS = [
   { wch: 6 },
@@ -51,6 +78,33 @@ const COLUMNS = [
   { wch: 18 },
   { wch: 20 },
 ];
+
+const FORMULA_TRIGGER = /^[\s]*[=+\-@\t\r]/;
+
+/**
+ * Netralkan pemicu rumus spreadsheet (CWE-1236) pada sel teks bebas agar
+ * nilai yang diawali `=`, `+`, `-`, `@`, tab, atau CR tidak dievaluasi sebagai
+ * rumus saat berkas dibuka ulang atau dikonversi ke CSV.
+ */
+export function sanitizeExcelText(value: string): string {
+  if (!value) return value;
+  return FORMULA_TRIGGER.test(value) ? `'${value}` : value;
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function formatPrintTitleSheetName(sheetName: string): string {
+  const safe = sheetName.replace(/'/g, "''");
+  const quoted = /^[A-Za-z0-9_]+$/.test(sheetName) ? safe : `'${safe}'`;
+  return escapeXml(quoted);
+}
 
 /** `RAB_Renovasi_Rumah_2026.xlsx` */
 export function rabExcelFileName(detail: RabDocumentDetail): string {
@@ -117,14 +171,6 @@ export function styleCell(
   sheet[address] = { ...current, s: style, ...extra };
 }
 
-/** Kedalaman indentasi uraian item mengikuti konteks hierarkinya. */
-function itemIndent(item: RabWorkItem): number {
-  if (item.itemGroupName) return 3;
-  if (item.subgroupName) return 2;
-  if (item.groupName) return 1;
-  return 0;
-}
-
 /**
  * Rentang sel F yang hanya berisi baris item (dipadatkan bila berurutan).
  *
@@ -184,8 +230,8 @@ export function buildRabExcelHeader(
   detail: RabDocumentDetail,
   profile: CompanyProfile,
 ): RabExcelHeaderLayout {
-  const name = profile.name.trim();
-  const contact = companyContactLine(profile);
+  const name = sanitizeExcelText(profile.name.trim());
+  const contact = sanitizeExcelText(companyContactLine(profile));
   const rows: unknown[][] = [["RENCANA ANGGARAN BIAYA"]];
 
   const nameRow = name ? rows.push([name]) : null;
@@ -193,27 +239,27 @@ export function buildRabExcelHeader(
   rows.push([]);
   const projectRow = rows.push([
     "Proyek",
-    detail.projectName,
+    sanitizeExcelText(detail.projectName),
     "",
     "No. Dokumen",
-    detail.number,
+    sanitizeExcelText(detail.number),
   ]);
   const clientRow = rows.push([
     "Klien",
-    detail.client || "—",
+    sanitizeExcelText(detail.client || "—"),
     "",
     "Tanggal",
-    formatDate(detail.date || detail.createdAt),
+    sanitizeExcelText(formatDate(detail.date || detail.createdAt)),
   ]);
-  const locationRow = rows.push(["Lokasi", detail.location || "—"]);
+  const locationRow = rows.push(["Lokasi", sanitizeExcelText(detail.location || "—")]);
   rows.push([]);
   rows.push([
     "No",
     "Uraian Pekerjaan",
     "Volume",
     "Satuan",
-    "Harga Satuan",
-    "Jumlah Harga",
+    "Harga Satuan (Rp)",
+    "Jumlah Harga (Rp)",
   ]);
 
   return {
@@ -308,18 +354,18 @@ export async function buildRabWorkbook(
 
   for (const row of table) {
     if (row.kind === "heading") {
-      rows.push([row.label, "", "", "", "", ""]);
+      rows.push([sanitizeExcelText(row.label), "", "", "", "", ""]);
     } else if (row.kind === "subtotal") {
-      rows.push([row.label, "", "", "", "", row.amount]);
+      rows.push([sanitizeExcelText(row.label), "", "", "", "", row.amount]);
     } else if (row.kind === "grand_total") {
-      rows.push([row.label, "", "", "", "", row.amount]);
+      rows.push([sanitizeExcelText(row.label), "", "", "", "", row.amount]);
     } else {
       rows.push([
         row.number,
-        row.item.description || "Tanpa uraian",
-        row.item.volume,
-        row.item.unit,
-        row.item.unitPrice,
+        sanitizeExcelText(row.item.description || "Tanpa uraian"),
+        sanitizeNumber(row.item.volume),
+        sanitizeExcelText(row.item.unit),
+        sanitizeNumber(row.item.unitPrice),
         calculateItemAmount(row.item),
       ]);
     }
@@ -472,9 +518,11 @@ export async function buildRabWorkbook(
         { ...style, alignment: right },
         (() => {
           const ranges = itemRanges(subtotalItemRows.get(index) ?? []);
-          return ranges
-            ? { t: "n", f: `SUM(${ranges})`, v: row.amount, z: MONEY_FORMAT }
-            : { t: "n", v: row.amount, z: MONEY_FORMAT };
+          const formula = buildExcelSumFormula(ranges);
+          const moneyFormat = moneyFormatFor(row.amount);
+          return formula
+            ? { t: "n", f: formula, v: row.amount, z: moneyFormat }
+            : { t: "n", v: row.amount, z: moneyFormat };
         })(),
       );
       merges.push({
@@ -495,13 +543,20 @@ export async function buildRabWorkbook(
       for (const column of ["A", "B", "C", "D", "E"]) {
         styleCell(sheet, `${column}${excelRow}`, style);
       }
+      const grandTotalFormula = buildExcelSumFormula(grandTotalRows);
+      const grandTotalMoneyFormat = moneyFormatFor(row.amount);
       styleCell(
         sheet,
         `F${excelRow}`,
         style,
-        grandTotalRows
-          ? { t: "n", f: `SUM(${grandTotalRows})`, v: row.amount, z: MONEY_FORMAT }
-          : { t: "n", v: row.amount, z: MONEY_FORMAT },
+        grandTotalFormula
+          ? {
+              t: "n",
+              f: grandTotalFormula,
+              v: row.amount,
+              z: grandTotalMoneyFormat,
+            }
+          : { t: "n", v: row.amount, z: grandTotalMoneyFormat },
       );
       merges.push({
         s: { r: rowIndex, c: 0 },
@@ -512,6 +567,8 @@ export async function buildRabWorkbook(
     }
 
     const item = row.item;
+    const volume = sanitizeNumber(item.volume);
+    const unitPrice = sanitizeNumber(item.unitPrice);
     const amount = calculateItemAmount(item);
 
     const base: CellStyle = {
@@ -522,20 +579,20 @@ export async function buildRabWorkbook(
     styleCell(sheet, `A${excelRow}`, { ...base, alignment: center });
     styleCell(sheet, `B${excelRow}`, {
       ...base,
-      alignment: { ...leftWrap, indent: Math.min(itemIndent(item), 3) },
+      alignment: { ...leftWrap, indent: Math.min(hierarchyIndent(item), 3) },
     });
     styleCell(
       sheet,
       `C${excelRow}`,
       { ...base, alignment: right },
-      { t: "n", v: item.volume, z: VOLUME_FORMAT },
+      { t: "n", v: volume, z: volumeFormatFor(volume) },
     );
     styleCell(sheet, `D${excelRow}`, { ...base, alignment: center });
     styleCell(
       sheet,
       `E${excelRow}`,
       { ...base, alignment: right },
-      { t: "n", v: item.unitPrice, z: MONEY_FORMAT },
+      { t: "n", v: unitPrice, z: moneyFormatFor(unitPrice) },
     );
     styleCell(
       sheet,
@@ -545,7 +602,12 @@ export async function buildRabWorkbook(
         font: { ...bodyFont, bold: true },
         alignment: right,
       },
-      { t: "n", f: `C${excelRow}*E${excelRow}`, v: amount, z: MONEY_FORMAT },
+      {
+        t: "n",
+        f: `C${excelRow}*E${excelRow}`,
+        v: amount,
+        z: moneyFormatFor(amount),
+      },
     );
 
     const lines = Math.ceil((item.description?.length ?? 0) / 52) || 1;
@@ -658,9 +720,10 @@ function patchWorkbookXml(
   let output = xml;
 
   if (!output.includes("_xlnm.Print_Titles")) {
+    const safeSheet = formatPrintTitleSheetName(sheetName);
     const defined =
       '<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">' +
-      `${sheetName}!$${headerRow}:$${headerRow}</definedName></definedNames>`;
+      `${safeSheet}!$${headerRow}:$${headerRow}</definedName></definedNames>`;
 
     output = output.includes("<calcPr")
       ? output.replace("<calcPr", `${defined}<calcPr`)

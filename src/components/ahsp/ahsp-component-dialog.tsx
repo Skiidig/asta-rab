@@ -25,12 +25,13 @@ import {
 import {
   AHSP_RESOURCE_CATEGORIES,
   DEFAULT_AHSP_RESOURCE_CATEGORY,
+  clampCoefficient,
+  clampUnitPrice,
   componentCost,
-  normalizeNonNegative,
   type AhspComponentInput,
 } from "@/lib/ahsp";
 import { toErrorMessage } from "@/lib/errors";
-import { formatIDR } from "@/lib/format";
+import { formatIDRMoney } from "@/lib/format";
 import { RAB_UNITS } from "@/lib/rab-calc";
 import type { AhspResourceCategory, RabUnit } from "@/types";
 
@@ -39,6 +40,9 @@ const resourceOptions = AHSP_RESOURCE_CATEGORIES.map((value) => ({
   value,
   label: value,
 }));
+const coefficientDisplay = new Intl.NumberFormat("id-ID", {
+  maximumFractionDigits: 6,
+});
 
 /** Nilai awal komponen; `id` diisi saat mengedit komponen yang sudah ada. */
 export interface AhspComponentDraft {
@@ -125,8 +129,8 @@ function AhspComponentForm({
         resourceName: trimmedName,
         resourceCategory,
         unit,
-        coefficient: normalizeNonNegative(coefficient),
-        unitPrice: normalizeNonNegative(unitPrice),
+        coefficient: clampCoefficient(coefficient),
+        unitPrice: clampUnitPrice(unitPrice),
       });
     } catch (caught) {
       setError(toErrorMessage(caught));
@@ -224,6 +228,7 @@ function AhspComponentForm({
               ariaLabel="Koefisien komponen"
               placeholder="0"
               dotAsDecimal
+              formatDisplay={(value) => coefficientDisplay.format(value)}
               className="rounded-lg border-border bg-surface px-3 hover:border-border-strong"
             />
             <p className="text-xs text-muted-foreground">
@@ -247,7 +252,7 @@ function AhspComponentForm({
         <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-3 py-2.5">
           <span className="text-[13px] text-muted-foreground">Jumlah biaya</span>
           <span className="text-[15px] font-semibold text-foreground tabular-nums">
-            {formatIDR(cost)}
+            {formatIDRMoney(cost)}
           </span>
         </div>
 

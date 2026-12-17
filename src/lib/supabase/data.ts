@@ -10,6 +10,7 @@ import type {
 } from "@/types";
 
 import { getSupabaseClient } from "./client";
+import { mapSupabaseError, type SupabaseErrorLike } from "./errors";
 
 /* -------------------------------------------------------------------------- */
 /*  Raw row types                                                             */
@@ -216,30 +217,12 @@ export function recomputeWorkspace(workspace: WorkspaceData): WorkspaceData {
 /*  Errors                                                                    */
 /* -------------------------------------------------------------------------- */
 
-interface SupabaseErrorLike {
-  message?: string;
-  details?: string;
-  hint?: string;
-}
-
-function describeError(error: SupabaseErrorLike | null) {
-  if (!error) return "";
-
-  return [error.message, error.details, error.hint]
-    .filter((part): part is string => Boolean(part && part.trim()))
-    .join(" — ");
-}
-
 function queryError(label: string, error: SupabaseErrorLike | null) {
-  const detail = describeError(error);
-  return new Error(
-    `Gagal memuat ${label} dari Supabase.${detail ? ` ${detail}` : ""}`,
-  );
+  return mapSupabaseError(`Gagal memuat ${label}`, error);
 }
 
 function writeError(action: string, error: SupabaseErrorLike | null) {
-  const detail = describeError(error);
-  return new Error(`Gagal ${action}.${detail ? ` ${detail}` : ""}`);
+  return mapSupabaseError(`Gagal ${action}`, error);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -532,7 +515,7 @@ export async function fetchWorkItemRecord(
 export async function updateWorkItemRecord(
   id: string,
   patch: Partial<RabWorkItem>,
-): Promise<void> {
+): Promise<RabWorkItem | null> {
   const columns: Record<string, unknown> = {};
 
   if (patch.description !== undefined) columns.description = patch.description;
@@ -541,16 +524,34 @@ export async function updateWorkItemRecord(
   if (patch.unitPrice !== undefined) {
     columns.unit_price = sanitizeNumber(patch.unitPrice);
   }
+  if (patch.groupName !== undefined) {
+    columns.group_name = patch.groupName?.trim() || null;
+  }
+  if (patch.subgroupName !== undefined) {
+    columns.subgroup_name = patch.subgroupName?.trim() || null;
+  }
+  if (patch.itemGroupName !== undefined) {
+    columns.item_group_name = patch.itemGroupName?.trim() || null;
+  }
+  if (patch.sortOrder !== undefined) {
+    columns.sort_order =
+      typeof patch.sortOrder === "number" && Number.isFinite(patch.sortOrder)
+        ? Math.trunc(patch.sortOrder)
+        : null;
+  }
 
-  if (Object.keys(columns).length === 0) return;
+  if (Object.keys(columns).length === 0) return null;
 
   const supabase = getSupabaseClient();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("rab_items")
     .update(columns)
-    .eq("id", id);
+    .eq("id", id)
+    .select("*")
+    .maybeSingle();
 
   if (error) throw writeError("memperbarui item pekerjaan", error);
+  return data ? mapWorkItemRow(data as RabItemRow) : null;
 }
 
 export async function deleteWorkItemRecord(id: string): Promise<void> {

@@ -936,3 +936,384 @@ test("repeated delete and retry share one request and preserve the row until ack
   assert.equal(deletes, 2);
   assert.deepEqual(render().getDocumentDetail(documentId).items, []);
 });
+
+test("updateWorkItem syncs DB-rounded values once acknowledged without clobbering newer edits", async () => {
+  const first = deferred();
+  const second = deferred();
+  let call = 0;
+  const { render } = providerFixture(undefined, {
+    updateWorkItemRecord: () => {
+      call += 1;
+      return call === 1 ? first.promise : second.promise;
+    },
+  });
+  await render().refresh();
+  const data = render();
+
+  data.updateWorkItem(documentId, itemId, { volume: 0.1234567 });
+  const flushing = data.flushDocumentWrites(documentId);
+  await settledTurn();
+  assert.equal(call, 1);
+
+  // Newer edit arrives while the first write is still in flight.
+  data.updateWorkItem(documentId, itemId, { volume: 2.3456789 });
+  first.resolve({ ...item, volume: 0.123457 });
+  await settledTurn();
+
+  // Stale DB result must NOT overwrite the newer local edit.
+  assert.equal(render().getDocumentDetail(documentId).items[0].volume, 2.3456789);
+  assert.equal(call, 2);
+
+  // Final acknowledged DB-rounded row syncs cleanly into client state.
+  second.resolve({ ...item, volume: 2.345679 });
+  await flushing;
+  assert.equal(render().getDocumentDetail(documentId).items[0].volume, 2.345679);
+});
+
+test("beforeunload warns when edits are pending or failed and clears once saved", async (t) => {
+  const write = deferred();
+  const { render, startLifecycle } = providerFixture(undefined, {
+    updateWorkItemRecord: () => write.promise,
+  });
+  await render().refresh();
+  const data = render();
+
+  globalThis.window = new EventTarget();
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const stopLifecycle = startLifecycle();
+  t.after(() => {
+    stopLifecycle();
+    delete globalThis.window;
+    delete globalThis.document;
+  });
+
+  // Clean state: unload is not prevented.
+  const cleanEvent = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(cleanEvent);
+  assert.equal(cleanEvent.defaultPrevented, false);
+
+  // Pending edit: unload is prevented.
+  data.updateWorkItem(documentId, itemId, { unitPrice: 450 });
+  const dirtyEvent = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(dirtyEvent);
+  assert.equal(dirtyEvent.defaultPrevented, true);
+
+  // Flush and resolve: unload is allowed again.
+  const flushing = data.flushDocumentWrites(documentId);
+  await settledTurn();
+  write.resolve({ ...item, unitPrice: 450 });
+  await flushing;
+
+  const savedEvent = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(savedEvent);
+  assert.equal(savedEvent.defaultPrevented, false);
+});
+
+test("H2 regression: getExportSnapshot flushes pending writes before returning export data", async () => {
+  const write = deferred();
+  const writes = [];
+  const { render } = providerFixture(undefined, {
+    updateWorkItemRecord: (id, patch) => {
+      writes.push({ id, patch });
+      return write.promise;
+    },
+  });
+  await render().refresh();
+  const data = render();
+
+  data.updateWorkItem(documentId, itemId, { unitPrice: 250 });
+  const exporting = data.getExportSnapshot(documentId);
+  await settledTurn();
+  assert.deepEqual(writes, [{ id: itemId, patch: { unitPrice: 250 } }]);
+
+  write.resolve({ ...item, unitPrice: 250 });
+  const detail = await exporting;
+  assert.equal(detail?.items[0].unitPrice, 250);
+  assert.equal(detail?.items.length, 1);
+});
+
+test("H2 regression: getExportSnapshot rejects with a clean error when a pending save fails", async () => {
+  const write = deferred();
+  const { render } = providerFixture(undefined, {
+    updateWorkItemRecord: () => write.promise,
+  });
+  await render().refresh();
+  const data = render();
+
+  data.updateWorkItem(documentId, itemId, { unitPrice: 250 });
+  const exporting = data.getExportSnapshot(documentId);
+  await settledTurn();
+  write.reject(new Error("offline"));
+  await assert.rejects(exporting, /belum tersimpan.*offline/);
+});
+
+function detailFixture(overrides = {}) {
+  return {
+    ...source,
+    number: "RAB-2026-001",
+    projectName: "Project",
+    client: "Klien",
+    location: "Jakarta",
+    total: 100,
+    itemCount: 0,
+    items: [],
+    ...overrides,
+  };
+}
+
+function pdfExportFixture(getExportSnapshot) {
+  const downloads = [];
+  const toasts = [];
+  const load = sourceLoader({
+    react: {
+      useCallback: (callback) => callback,
+      useState: (initial) => [
+        typeof initial === "function" ? initial() : initial,
+        () => {},
+      ],
+    },
+    sonner: {
+      toast: {
+        error: (...args) => toasts.push(["error", ...args]),
+        info: (...args) => toasts.push(["info", ...args]),
+        success: (...args) => toasts.push(["success", ...args]),
+      },
+    },
+    "@/components/providers/data-provider": {
+      useData: () => ({ getExportSnapshot }),
+    },
+    "@/components/providers/auth-provider": {
+      useAuth: () => ({
+        user: { email: "user@example.com" },
+        companyProfile: { name: "", address: "", phone: "", email: "", currency: "IDR" },
+      }),
+    },
+    "@/lib/rab-pdf": {
+      rabPdfFileName: () => "rab.pdf",
+      downloadRabPdf: async (detail, options) => {
+        downloads.push({ detail, options });
+        return "rab.pdf";
+      },
+    },
+  });
+  const { useRabPdfExport } = load("hooks/use-rab-pdf-export.ts");
+  // Test harness invokes the hook once outside a React render tree.
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  return { ...useRabPdfExport(), downloads, toasts };
+}
+
+test("H2 regression: PDF export cancels with error toast on flush failure and guards empty documents", async () => {
+  const failed = pdfExportFixture(async () => {
+    throw new Error("offline");
+  });
+  await failed.exportPdf(documentId);
+  assert.equal(failed.downloads.length, 0);
+  assert.equal(failed.toasts[0][0], "error");
+  assert.equal(failed.toasts[0][1], "Perubahan belum tersimpan");
+  assert.match(failed.toasts[0][2].description, /Ekspor dibatalkan\. offline/);
+
+  const empty = pdfExportFixture(async () => detailFixture());
+  await empty.exportPdf(documentId);
+  assert.equal(empty.downloads.length, 0);
+  assert.equal(empty.toasts[0][0], "info");
+  assert.equal(empty.toasts[0][1], "Belum ada item pekerjaan");
+
+  const validDetail = detailFixture({
+    items: [item],
+    itemCount: 1,
+    total: 100,
+  });
+  const valid = pdfExportFixture(async () => validDetail);
+  await valid.exportPdf(documentId);
+  assert.equal(valid.downloads.length, 1);
+  assert.equal(valid.downloads[0].detail, validDetail);
+  assert.equal(valid.toasts[0][0], "success");
+});
+
+function excelExportFixture(getExportSnapshot) {
+  const downloads = [];
+  const toasts = [];
+  const load = sourceLoader({
+    react: {
+      useState: (initial) => [
+        typeof initial === "function" ? initial() : initial,
+        () => {},
+      ],
+    },
+    sonner: {
+      toast: {
+        error: (...args) => toasts.push(["error", ...args]),
+        info: (...args) => toasts.push(["info", ...args]),
+        success: (...args) => toasts.push(["success", ...args]),
+      },
+    },
+    "@/components/providers/data-provider": {
+      useData: () => ({ getExportSnapshot }),
+    },
+    "@/components/providers/auth-provider": {
+      useAuth: () => ({
+        companyProfile: { name: "", address: "", phone: "", email: "", currency: "IDR" },
+      }),
+    },
+    "@/components/ui/button": { Button: "button" },
+    "@/lib/rab-excel": {
+      rabExcelFileName: () => "rab.xlsx",
+      downloadRabExcel: async (detail, profile) => {
+        downloads.push({ detail, profile });
+        return "rab.xlsx";
+      },
+    },
+  });
+  const { ExportExcelButton } = load("components/rab/export-excel-button.tsx");
+  const element = ExportExcelButton({ documentId });
+  return { click: element.props.onClick, downloads, toasts };
+}
+
+test("H2 regression: Excel export uses flushed snapshot, error toast on flush failure, and empty-item guard", async () => {
+  const failed = excelExportFixture(async () => {
+    throw new Error("offline");
+  });
+  failed.click();
+  await settledTurn();
+  assert.equal(failed.downloads.length, 0);
+  assert.equal(failed.toasts[0][0], "error");
+  assert.equal(failed.toasts[0][1], "Perubahan belum tersimpan");
+  assert.match(failed.toasts[0][2].description, /Ekspor dibatalkan\. offline/);
+
+  const empty = excelExportFixture(async () => detailFixture());
+  empty.click();
+  await settledTurn();
+  assert.equal(empty.downloads.length, 0);
+  assert.equal(empty.toasts[0][0], "info");
+  assert.equal(empty.toasts[0][1], "Belum ada item pekerjaan");
+
+  const validDetail = detailFixture({ items: [item], itemCount: 1, total: 100 });
+  const valid = excelExportFixture(async () => validDetail);
+  valid.click();
+  await settledTurn();
+  assert.equal(valid.downloads.length, 1);
+  assert.equal(valid.downloads[0].detail, validDetail);
+  assert.equal(valid.toasts[0][0], "success");
+});
+
+test("L7 regression: importDocument reports rollback failure with partial document identity", async () => {
+  const { render } = providerFixture(undefined, {
+    createDocumentRecord: async (input) => ({
+      id: "new-doc",
+      number: "RAB-2026-PARTIAL",
+      title: input.title,
+      projectId: input.projectId,
+      date: input.date,
+      createdAt: "2026-11-22T00:00:00Z",
+      total: 0,
+      itemCount: 0,
+      projectName: "Project",
+    }),
+    insertWorkItemsRecord: async () => {
+      throw new Error("insert gagal");
+    },
+    deleteDocumentRecord: async () => {
+      throw new Error("rollback offline");
+    },
+  });
+  await render().refresh();
+  const data = render();
+
+  await assert.rejects(
+    data.importDocument({
+      projectId: source.projectId,
+      title: "RAB Parsial",
+      date: "2026-11-22",
+      items: [{ description: "A", volume: 1, unit: "m2", unitPrice: 1000 }],
+    }),
+    (error) => {
+      assert.match(error.message, /insert gagal/);
+      assert.match(error.message, /gagal dihapus otomatis/);
+      assert.match(error.message, /rollback offline/);
+      assert.match(error.message, /RAB-2026-PARTIAL/);
+      assert.match(error.message, /RAB Parsial/);
+      return true;
+    },
+  );
+});
+
+test("L7 regression: signedMoney renders sub-half-cent differences as zero without a plus sign", () => {
+  const load = sourceLoader({
+    react: {
+      useState: (initial) => [initial, () => {}],
+      useMemo: (compute) => compute(),
+    },
+    sonner: { toast: { error: () => {}, success: () => {} } },
+    "@/components/providers/data-provider": { useData: () => ({}) },
+    "@/components/ui/button": { Button: "button" },
+    "@/components/ui/dialog": {
+      Dialog: "dialog",
+      DialogContent: "dialog-content",
+      DialogDescription: "dialog-description",
+      DialogFooter: "dialog-footer",
+      DialogHeader: "dialog-header",
+      DialogTitle: "dialog-title",
+    },
+    "@/components/ui/label": { Label: "label" },
+    "@/components/ui/select": {
+      Select: "select",
+      SelectContent: "select-content",
+      SelectItem: "select-item",
+      SelectTrigger: "select-trigger",
+      SelectValue: "select-value",
+    },
+    "@/lib/rab-compare-excel": { downloadComparisonExcel: async () => "x" },
+  });
+  const { signedMoney } = load("components/rab/compare-documents-dialog.tsx");
+
+  assert.equal(signedMoney(0.004), "Rp 0");
+  assert.equal(signedMoney(-0.004), "Rp 0");
+  assert.equal(signedMoney(0), "Rp 0");
+  assert.equal(signedMoney(0.01), "+Rp 0,01");
+  assert.equal(signedMoney(-1000), "-Rp 1.000");
+});
+
+test("M8 regression: adding into a legacy document initializes sequential sortOrder around the insertion rank", async () => {
+  const legacyItems = [
+    { ...item, id: "leg-a", groupName: "Group A" },
+    { ...item, id: "leg-b", groupName: "Group A" },
+    { ...item, id: "leg-c", groupName: "Group B" },
+  ];
+  const patches = [];
+  const { render } = providerFixture(undefined, {
+    fetchWorkspace: async () => ({
+      ...workspaceFixture(),
+      items: { [documentId]: legacyItems, [comparisonId]: [] },
+    }),
+    updateWorkItemRecord: async (id, patch) => {
+      patches.push({ id, patch });
+      const existing = legacyItems.find((entry) => entry.id === id) ?? { ...item, id };
+      return { ...existing, ...patch };
+    },
+    createWorkItemRecord: async (id, preset) => ({ ...item, ...preset, id: preset.id ?? "new" }),
+  });
+  await render().refresh();
+  const data = render();
+
+  const created = await data.addWorkItem(documentId, {
+    description: "New",
+    groupName: "Group A",
+    sortOrder: 2,
+  });
+  assert.equal(created.sortOrder, 2);
+
+  await data.flushDocumentWrites(documentId);
+  assert.deepEqual(
+    patches.map(({ id, patch }) => [id, patch.sortOrder]),
+    [
+      ["leg-a", 1],
+      ["leg-b", 3],
+      ["leg-c", 4],
+    ],
+  );
+
+  const sortedIds = [...render().getDocumentDetail(documentId).items]
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+    .map((entry) => entry.id);
+  assert.deepEqual(sortedIds, ["leg-a", created.id, "leg-b", "leg-c"]);
+});

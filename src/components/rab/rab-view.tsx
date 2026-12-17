@@ -13,7 +13,7 @@ import { ListSkeleton } from "@/components/shared/list-skeleton";
 import { PageHeader } from "@/components/shared/page-header";
 import { SearchInput } from "@/components/shared/search-input";
 import { Button } from "@/components/ui/button";
-import { formatIDR } from "@/lib/format";
+import { formatIDRMoney } from "@/lib/format";
 
 export function RabView() {
   const { documents, status, error, refresh } = useData();
@@ -81,7 +81,7 @@ export function RabView() {
             />
             <SummaryItem
               label="Total estimasi"
-              value={formatIDR(documents.reduce((sum, d) => sum + d.total, 0))}
+              value={formatIDRMoney(documents.reduce((sum, d) => sum + d.total, 0))}
               className="col-span-2 border-t border-border sm:col-span-1 sm:border-t-0"
             />
           </div>
@@ -98,7 +98,7 @@ export function RabView() {
               />
             </div>
             <p className="text-[13px] text-muted-foreground" aria-live="polite">
-              {filtered.length} dokumen · {formatIDR(filteredTotal)}
+              {filtered.length} dokumen · {formatIDRMoney(filteredTotal)}
             </p>
           </div>
 

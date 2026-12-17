@@ -23,7 +23,7 @@ import { StatCard } from "@/components/shared/stat-card";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatIDR } from "@/lib/format";
+import { formatIDRMoney } from "@/lib/format";
 
 export function DashboardView() {
   const { projects, documents, status, error, refresh } = useData();
@@ -106,7 +106,7 @@ export function DashboardView() {
             />
             <StatCard
               label="Total Estimasi Anggaran"
-              value={formatIDR(totalEstimatedBudget)}
+              value={formatIDRMoney(totalEstimatedBudget)}
               icon={Wallet}
               hint="Akumulasi seluruh dokumen RAB"
               accent

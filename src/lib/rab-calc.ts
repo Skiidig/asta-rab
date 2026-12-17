@@ -74,7 +74,9 @@ export function sanitizeNumber(value: number) {
  *  - A single `.` followed by 1–2 digits is a decimal separator (`2.5`);
  *    otherwise dots are thousands separators (`1.500` → 1500).
  *  - `dotAsDecimal` untuk volume/koefisien: satu titik selalu desimal, jadi
- *    `0.333333` / `169.423201` tidak berubah menjadi angka ribuan.
+ *    `0.333333` / `169.423201` / `12.345` tidak berubah menjadi angka ribuan.
+ *    Pola ribuan multi-titik (`1.500.000`) tetap dikenali agar nilai tempelan
+ *    dari format Indonesia tidak terbaca `1.5`.
  *  - Negative values are rejected (return `null`).
  */
 export function parseNumberInput(
@@ -95,13 +97,18 @@ export function parseNumberInput(
     // Comma is the decimal mark; dots are thousands separators.
     normalized = cleaned.replace(/\./g, "").replace(",", ".");
   } else if (options.dotAsDecimal) {
-    // Besaran (volume/koefisien): titik pertama adalah desimal; titik
-    // berikutnya dianggap pemisah ribuan yang tidak dipakai untuk besaran.
-    const first = cleaned.indexOf(".");
-    normalized =
-      first === -1
-        ? cleaned
-        : `${cleaned.slice(0, first)}.${cleaned.slice(first + 1).replace(/\./g, "")}`;
+    // Besaran (volume/koefisien): pola ribuan multi-titik Indonesia
+    // (`1.500.000`) dibaca sebagai ribuan, bukan `1.5`. Satu titik tetap
+    // desimal agar `12.345` / `0.333333` tidak berubah menjadi ribuan.
+    if (/^[1-9]\d{0,2}(\.\d{3}){2,}$/.test(cleaned)) {
+      normalized = cleaned.replace(/\./g, "");
+    } else {
+      const first = cleaned.indexOf(".");
+      normalized =
+        first === -1
+          ? cleaned
+          : `${cleaned.slice(0, first)}.${cleaned.slice(first + 1).replace(/\./g, "")}`;
+    }
   } else {
     const dotCount = (cleaned.match(/\./g) ?? []).length;
     const looksDecimal = dotCount === 1 && /\.\d{1,2}$/.test(cleaned);

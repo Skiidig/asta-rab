@@ -1,10 +1,12 @@
 import {
+  clampCoefficient,
+  clampUnitPrice,
   normalizeResourceCategory,
   normalizeAhspCategory,
   type AhspAnalysisInput,
   type AhspComponentInput,
 } from "@/lib/ahsp";
-import { RAB_UNITS, sanitizeNumber } from "@/lib/rab-calc";
+import { RAB_UNITS } from "@/lib/rab-calc";
 import type {
   AhspAnalysis,
   AhspAnalysisDetail,
@@ -13,6 +15,8 @@ import type {
 } from "@/types";
 
 import { getSupabaseClient } from "./client";
+import { mapSupabaseError, type SupabaseErrorLike } from "./errors";
+import { fetchAllPages, type PageResponse } from "./paginate";
 
 /**
  * Akses data AHSP (`public.ahsp_analyses` + `public.ahsp_components`).
@@ -85,37 +89,12 @@ export function mapAhspComponentRow(row: AhspComponentRow): AhspComponent {
   };
 }
 
-interface SupabaseErrorLike {
-  message?: string;
-  details?: string;
-  hint?: string;
-  code?: string;
-}
-
-function describeError(error: SupabaseErrorLike | null) {
-  if (!error) return "";
-  return [error.message, error.details, error.hint]
-    .filter((part): part is string => Boolean(part && part.trim()))
-    .join(" — ");
-}
-
 function ahspError(action: string, error: SupabaseErrorLike | null) {
-  if (error?.code === "PGRST205") {
-    return new Error(
-      "Tabel AHSP belum ada di database. Jalankan " +
-        "supabase/migrations/0004_ahsp.sql di Supabase SQL Editor, " +
-        "lalu muat ulang halaman ini.",
-    );
-  }
-
-  if (error?.code === "23503") {
-    return new Error(
+  return mapSupabaseError(`Gagal ${action}`, error, {
+    PGRST205: "Fitur AHSP belum tersedia di server. Silakan coba lagi nanti.",
+    "23503":
       "Item katalog yang dipilih sudah tidak tersedia. Pilih item lain atau isi komponen secara manual.",
-    );
-  }
-
-  const detail = describeError(error);
-  return new Error(`Gagal ${action}.${detail ? ` ${detail}` : ""}`);
+  });
 }
 
 function analysisColumns(input: AhspAnalysisInput) {
@@ -133,8 +112,8 @@ function componentColumns(input: AhspComponentInput) {
     resource_name: input.resourceName.trim(),
     resource_category: input.resourceCategory,
     unit: input.unit,
-    coefficient: sanitizeNumber(input.coefficient),
-    unit_price: sanitizeNumber(input.unitPrice),
+    coefficient: clampCoefficient(input.coefficient),
+    unit_price: clampUnitPrice(input.unitPrice),
   };
 }
 
@@ -142,31 +121,50 @@ function componentColumns(input: AhspComponentInput) {
 /*  Reads                                                                     */
 /* -------------------------------------------------------------------------- */
 
-/** Semua analisis milik pengguna beserta komponennya. */
+/** Semua analisis milik pengguna beserta komponennya (berhalaman penuh). */
 export async function fetchAhspAnalyses(): Promise<AhspAnalysisDetail[]> {
   const supabase = getSupabaseClient();
 
-  const [analysisResult, componentResult] = await Promise.all([
-    supabase.from("ahsp_analyses").select("*").order("name", { ascending: true }),
-    supabase
+  const analysisPage = async (
+    from: number,
+    to: number,
+  ): Promise<PageResponse<AhspAnalysisRow>> => {
+    const { data, error } = await supabase
+      .from("ahsp_analyses")
+      .select("*")
+      .order("name", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to);
+    return { data: (data as AhspAnalysisRow[] | null) ?? null, error };
+  };
+
+  const componentPage = async (
+    from: number,
+    to: number,
+  ): Promise<PageResponse<AhspComponentRow>> => {
+    const { data, error } = await supabase
       .from("ahsp_components")
       .select("*")
       .order("created_at", { ascending: true })
-      .order("id", { ascending: true }),
+      .order("id", { ascending: true })
+      .range(from, to);
+    return { data: (data as AhspComponentRow[] | null) ?? null, error };
+  };
+
+  const [analysisRows, componentRows] = await Promise.all([
+    fetchAllPages<AhspAnalysisRow>("analisis AHSP", analysisPage),
+    fetchAllPages<AhspComponentRow>("komponen AHSP", componentPage),
   ]);
 
-  if (analysisResult.error) throw ahspError("memuat analisis AHSP", analysisResult.error);
-  if (componentResult.error) throw ahspError("memuat komponen AHSP", componentResult.error);
-
   const componentsByAnalysis = new Map<string, AhspComponent[]>();
-  for (const row of (componentResult.data ?? []) as AhspComponentRow[]) {
+  for (const row of componentRows) {
     const component = mapAhspComponentRow(row);
     const list = componentsByAnalysis.get(component.analysisId) ?? [];
     list.push(component);
     componentsByAnalysis.set(component.analysisId, list);
   }
 
-  return ((analysisResult.data ?? []) as AhspAnalysisRow[]).map((row) => {
+  return analysisRows.map((row) => {
     const analysis = mapAhspAnalysisRow(row);
     return {
       ...analysis,

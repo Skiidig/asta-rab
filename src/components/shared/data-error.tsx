@@ -36,9 +36,9 @@ export function DataError({
         {message}
       </p>
       <p className="mt-2 max-w-md text-xs leading-relaxed text-muted-foreground">
-        Periksa koneksi internet, status project Supabase, dan nilai
-        NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY di
-        .env.local.
+        {process.env.NODE_ENV === "development"
+          ? "Periksa koneksi internet, status project Supabase, dan nilai NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY di .env.local."
+          : "Periksa koneksi internet Anda lalu klik Coba lagi. Jika masalah berlanjut, hubungi dukungan."}
       </p>
       <Button variant="secondary" className="mt-5" onClick={onRetry}>
         <RefreshCw />

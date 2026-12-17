@@ -1,4 +1,5 @@
 import { RAB_UNITS, calculateItemAmount } from "./rab-calc";
+import { effectiveHierarchyPath } from "./rab-hierarchy";
 import type { RabUnit } from "../types";
 
 /**
@@ -877,7 +878,11 @@ function hasItemAhead(
       (volumeResult.status !== "ok" && priceResult.status !== "ok"
         ? fallbackMergedLabel(row, mapping, codeColumn)
         : "");
+    if (volumeResult.status === "ok" && priceResult.status === "ok") return true;
     if (
+      TOTAL_PATTERN.test(description) ||
+      SUBTOTAL_PATTERN.test(description) ||
+      ADMIN_PATTERN.test(description) ||
       TOTAL_PATTERN.test(label) ||
       SUBTOTAL_PATTERN.test(label) ||
       ADMIN_PATTERN.test(label)
@@ -885,7 +890,6 @@ function hasItemAhead(
       continue;
     }
 
-    if (volumeResult.status === "ok" && priceResult.status === "ok") return true;
     if (
       isAttemptedItemRow(
         code,
@@ -1090,14 +1094,22 @@ export function classifyImportMatrix(
       kind = override === "skip" ? "note" : override;
     } else if (recapFrom !== null && rowNumber >= recapFrom) {
       kind = "note";
-    } else if (TOTAL_PATTERN.test(label)) {
-      kind = "total";
-    } else if (SUBTOTAL_PATTERN.test(label)) {
-      kind = "subtotal";
-    } else if (ADMIN_PATTERN.test(label)) {
-      kind = "note";
     } else if (isNumericRow(volume, unitPrice)) {
+      // Baris dengan volume & harga satuan valid adalah item nyata, bukan
+      // baris total/subtotal/admin meskipun uraiannya mengandung kata itu.
       kind = "item";
+    } else if (
+      TOTAL_PATTERN.test(description) ||
+      TOTAL_PATTERN.test(label)
+    ) {
+      kind = "total";
+    } else if (
+      SUBTOTAL_PATTERN.test(description) ||
+      SUBTOTAL_PATTERN.test(label)
+    ) {
+      kind = "subtotal";
+    } else if (ADMIN_PATTERN.test(description) || ADMIN_PATTERN.test(label)) {
+      kind = "note";
     } else if (attemptedItem) {
       kind = "problem";
     } else if (ROMAN_PATTERN.test(code) || LETTER_PATTERN.test(code)) {
@@ -1142,6 +1154,16 @@ export function classifyImportMatrix(
       kind = currentSubgroup || currentGroup ? "item_group" : "note";
     } else {
       kind = "note";
+    }
+
+    // group → item_group tanpa subkelompok: promosikan menjadi subgroup agar
+    // heading, struktur pohon, dan indentasi tetap konsisten.
+    if (
+      kind === "item_group" &&
+      currentSubgroup === null &&
+      currentGroup !== null
+    ) {
+      kind = "subgroup";
     }
 
     // Total seksi vs rekap akhir: hanya dianggap rekap bila tidak ada item
@@ -1234,6 +1256,7 @@ export function classifyImportMatrix(
       currentSubgroupCode = null;
       currentItemGroup = null;
       sectionSum = 0;
+      sinceSubtotal = 0;
     } else if (kind === "subgroup") {
       const own = labelOf(code, description);
       classified.groupName = currentGroup;
@@ -1328,6 +1351,17 @@ export function classifyImportMatrix(
       });
 
       sinceSubtotal = 0;
+    }
+
+    if (
+      kind === "note" &&
+      !override &&
+      (ADMIN_PATTERN.test(description) || ADMIN_PATTERN.test(label))
+    ) {
+      notes.push({
+        rowNumber,
+        message: `"${description || label}" diabaikan (bukan item pekerjaan, mis. PPN/diskon/pembulatan)`,
+      });
     }
 
     counts[kind] += 1;
@@ -1494,11 +1528,18 @@ export function buildStructureTree(items: ClassifiedRow[]): StructureNode[] {
   let itemGroup: Node | null = null;
 
   for (const item of items) {
+    // Gunakan jalur efektif: group → item_group tanpa subgroup dipromosikan
+    // menjadi subgroup agar struktur pohon konsisten dengan tabel/PDF.
+    const path = effectiveHierarchyPath(item);
+    const groupName = path.groupName;
+    const subgroupName = path.subgroupName;
+    const itemGroupName = path.itemGroupName;
+
     // Kelompok: label sama berturut-turut memakai node yang sama; label yang
     // muncul lagi setelah kelompok lain membuat node baru (sesuai urutan sheet).
-    if (item.groupName) {
-      if (!group || group.label !== item.groupName) {
-        group = makeNode(item.groupName, 1);
+    if (groupName) {
+      if (!group || group.label !== groupName) {
+        group = makeNode(groupName, 1);
         roots.push(group);
         subgroup = null;
         itemGroup = null;
@@ -1509,23 +1550,23 @@ export function buildStructureTree(items: ClassifiedRow[]): StructureNode[] {
       itemGroup = null;
     }
 
-    if (group && item.subgroupName) {
-      if (!subgroup || subgroup.label !== item.subgroupName) {
-        subgroup = makeNode(item.subgroupName, 2);
+    if (group && subgroupName) {
+      if (!subgroup || subgroup.label !== subgroupName) {
+        subgroup = makeNode(subgroupName, 2);
         group.children.push(subgroup);
         itemGroup = null;
       }
-    } else if (!item.subgroupName) {
+    } else if (!subgroupName) {
       subgroup = null;
       itemGroup = null;
     }
 
-    if (subgroup && item.itemGroupName) {
-      if (!itemGroup || itemGroup.label !== item.itemGroupName) {
-        itemGroup = makeNode(item.itemGroupName, 3);
+    if (subgroup && itemGroupName) {
+      if (!itemGroup || itemGroup.label !== itemGroupName) {
+        itemGroup = makeNode(itemGroupName, 3);
         subgroup.children.push(itemGroup);
       }
-    } else if (!item.itemGroupName) {
+    } else if (!itemGroupName) {
       itemGroup = null;
     }
 
@@ -1602,10 +1643,37 @@ export function detectWorkbookMetadata(
 
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_SHEET_ROWS = 5000;
+export const MAX_SHEET_COLS = 100;
+export const MAX_SHEET_COUNT = 25;
+
+const SUPPORTED_EXCEL_EXTENSION = /\.(xlsx|xls)$/i;
+
+/** Validasi ekstensi berkas Excel yang didukung (`.xlsx` / `.xls`). */
+export function isSupportedExcelFileName(fileName: string): boolean {
+  return SUPPORTED_EXCEL_EXTENSION.test(fileName.trim());
+}
+
+/** Cek magic bytes `.xlsx` (ZIP: PK\x03\x04) atau `.xls` (OLE2: D0 CF 11 E0). */
+export function hasValidExcelMagicBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 4) return false;
+  const isZip =
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04;
+  const isOle =
+    bytes[0] === 0xd0 &&
+    bytes[1] === 0xcf &&
+    bytes[2] === 0x11 &&
+    bytes[3] === 0xe0;
+  return isZip || isOle;
+}
 
 export interface ParsedWorkbook {
   sheetNames: string[];
   sheets: Record<string, unknown[][]>;
+  /** Sheet yang terpotong karena melebihi batas baris/kolom. */
+  sheetTruncated: Record<string, boolean>;
 }
 
 interface XlsxModule {
@@ -1650,18 +1718,35 @@ async function loadXlsx(): Promise<XlsxModule> {
 
 /** Baca berkas Excel (.xlsx/.xls) menjadi matriks per sheet. */
 export async function parseWorkbookFile(file: File): Promise<ParsedWorkbook> {
+  if (!isSupportedExcelFileName(file.name)) {
+    throw new Error(
+      "Format berkas tidak didukung. Pilih berkas Excel berformat .xlsx atau .xls.",
+    );
+  }
+
   if (file.size > MAX_FILE_BYTES) {
     throw new Error(
       `Berkas terlalu besar (${(file.size / 1024 / 1024).toFixed(1)} MB). Maksimal ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
     );
   }
 
-  const XLSX = await loadXlsx();
   const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (!hasValidExcelMagicBytes(bytes)) {
+    throw new Error(
+      "Isi berkas bukan format Excel .xlsx atau .xls yang valid.",
+    );
+  }
+
+  const XLSX = await loadXlsx();
 
   let workbook: { SheetNames: string[]; Sheets: Record<string, unknown> };
   try {
-    workbook = XLSX.read(buffer, { type: "array", cellDates: false });
+    workbook = XLSX.read(buffer, {
+      type: "array",
+      cellDates: false,
+      sheetRows: MAX_SHEET_ROWS,
+    });
   } catch {
     throw new Error(
       "Berkas tidak dapat dibaca. Pastikan formatnya .xlsx atau .xls dan tidak rusak.",
@@ -1672,33 +1757,71 @@ export async function parseWorkbookFile(file: File): Promise<ParsedWorkbook> {
     throw new Error("Berkas tidak memiliki sheet data.");
   }
 
+  if (workbook.SheetNames.length > MAX_SHEET_COUNT) {
+    throw new Error(
+      `Berkas memiliki terlalu banyak sheet (${workbook.SheetNames.length}). Maksimal ${MAX_SHEET_COUNT} sheet.`,
+    );
+  }
+
   const sheets: Record<string, unknown[][]> = {};
+  const sheetTruncated: Record<string, boolean> = {};
   let hasData = false;
 
   for (const name of workbook.SheetNames) {
     const worksheet = workbook.Sheets[name] as Record<string, unknown> | undefined;
+    const ref = worksheet && typeof worksheet["!ref"] === "string" ? worksheet["!ref"] : null;
+    // `sheetRows` menyimpan rentang asli pada `!fullref`; dipakai untuk
+    // mendeteksi sheet yang datanya terpotong batas baris/kolom.
+    const fullRef =
+      worksheet && typeof worksheet["!fullref"] === "string"
+        ? worksheet["!fullref"]
+        : ref;
+    const decodedRange = ref ? XLSX.utils.decode_range(ref) : null;
+    const fullRange = fullRef ? XLSX.utils.decode_range(fullRef) : null;
+    const clampedRange = decodedRange
+      ? {
+          s: { r: decodedRange.s.r, c: decodedRange.s.c },
+          e: {
+            r: Math.min(decodedRange.e.r, decodedRange.s.r + MAX_SHEET_ROWS - 1),
+            c: Math.min(decodedRange.e.c, decodedRange.s.c + MAX_SHEET_COLS - 1),
+          },
+        }
+      : null;
+    sheetTruncated[name] = Boolean(
+      fullRange &&
+        (fullRange.e.r - fullRange.s.r + 1 > MAX_SHEET_ROWS ||
+          fullRange.e.c - fullRange.s.c + 1 > MAX_SHEET_COLS),
+    );
+
     const matrix = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
       header: 1,
       raw: true,
       defval: null,
       blankrows: true,
+      ...(clampedRange ? { range: clampedRange } : {}),
     });
     const limited = matrix.slice(0, MAX_SHEET_ROWS);
+    if (matrix.length > MAX_SHEET_ROWS) sheetTruncated[name] = true;
 
     // `sheet_to_json(..., { raw: true })` mengubah sel error rumus (`t: "e"`,
     // mis. #DIV/0!, #REF!, #VALUE!) menjadi `null`. Pulihkan teks errornya agar
     // baris bermasalah tetap terdeteksi sebagai invalid, bukan kosong.
-    const ref = worksheet && typeof worksheet["!ref"] === "string" ? worksheet["!ref"] : null;
-    if (worksheet && ref) {
-      const range = XLSX.utils.decode_range(ref);
+    if (worksheet && clampedRange) {
       for (const [address, rawCell] of Object.entries(worksheet)) {
         if (address.startsWith("!")) continue;
         const cell = rawCell as { t?: unknown; v?: unknown; w?: unknown } | null;
         if (!cell || cell.t !== "e") continue;
         const pos = XLSX.utils.decode_cell(address);
-        const rowIndex = pos.r - range.s.r;
-        const colIndex = pos.c - range.s.c;
-        if (rowIndex < 0 || rowIndex >= limited.length || colIndex < 0) continue;
+        const rowIndex = pos.r - clampedRange.s.r;
+        const colIndex = pos.c - clampedRange.s.c;
+        if (
+          rowIndex < 0 ||
+          rowIndex >= limited.length ||
+          colIndex < 0 ||
+          colIndex >= MAX_SHEET_COLS
+        ) {
+          continue;
+        }
         const targetRow = limited[rowIndex];
         if (!targetRow) continue;
         targetRow[colIndex] = formatExcelErrorCell(cell);
@@ -1725,5 +1848,5 @@ export async function parseWorkbookFile(file: File): Promise<ParsedWorkbook> {
     );
   }
 
-  return { sheetNames: workbook.SheetNames, sheets };
+  return { sheetNames: workbook.SheetNames, sheets, sheetTruncated };
 }

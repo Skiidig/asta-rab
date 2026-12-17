@@ -25,7 +25,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCatalog } from "@/hooks/use-catalog";
 import { catalogCategoryOptions, filterCatalogItems } from "@/lib/catalog";
-import { formatIDR } from "@/lib/format";
+import { formatIDRMoney } from "@/lib/format";
 import type { CatalogItem } from "@/types";
 
 /**
@@ -170,7 +170,7 @@ export function CatalogPickerDialog({
                       </span>
                     </span>
                     <span className="shrink-0 text-[13px] font-medium tabular-nums text-foreground">
-                      {formatIDR(item.unitPrice)}
+                      {formatIDRMoney(item.unitPrice)}
                     </span>
                   </button>
                 </li>

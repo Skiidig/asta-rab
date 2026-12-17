@@ -36,7 +36,7 @@ import {
   type AhspAnalysisInput,
 } from "@/lib/ahsp";
 import { toErrorMessage } from "@/lib/errors";
-import { formatIDR } from "@/lib/format";
+import { formatIDRMoney } from "@/lib/format";
 import type { AhspAnalysis, AhspAnalysisDetail } from "@/types";
 
 /**
@@ -240,7 +240,7 @@ export function AhspView() {
                         {analysis.unit}
                       </TableCell>
                       <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
-                        {formatIDR(analysisTotal(analysis))}
+                        {formatIDRMoney(analysisTotal(analysis))}
                       </TableCell>
                       <TableCell className="pr-3">
                         <div className="flex items-center justify-end gap-1">

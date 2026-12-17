@@ -3,16 +3,20 @@ import { normalizeProjectStatus } from "@/lib/status";
 import type { ProjectStatus, RabUnit } from "@/types";
 
 /**
- * Read-only access to the snapshot written by the previous localStorage
- * version of RAB Mini.
+ * Akses snapshot migrasi dari versi localStorage lama (`rab-mini:data:v1`).
  *
- * Nothing here ever deletes or rewrites `rab-mini:data:v1`. The migration flow
- * only reads it; a separate marker records that a migration has run so the
- * confirmation does not reappear on every visit.
+ * Penanda migrasi disimpan per akun (`userId`) dan snapshot lokal dibersihkan
+ * setelah migrasi berhasil agar data tidak berpindah ke akun lain pada browser
+ * yang dipakai bersama.
  */
 
 export const LEGACY_STORAGE_KEY = "rab-mini:data:v1";
 export const MIGRATION_MARKER_KEY = "rab-mini:supabase-migration:v1";
+
+function migrationMarkerKey(userId?: string): string {
+  const trimmed = userId?.trim();
+  return trimmed ? `${MIGRATION_MARKER_KEY}:${trimmed}` : MIGRATION_MARKER_KEY;
+}
 
 export interface LegacyProject {
   id: string;
@@ -186,9 +190,24 @@ export function countLegacySnapshot(snapshot: LegacySnapshot): LegacyMigrationSu
   };
 }
 
+/** Hapus snapshot lokal lama setelah migrasi berhasil. */
+export function clearLegacySnapshot(): boolean {
+  if (typeof window === "undefined") return false;
+
+  try {
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Summary for the dashboard banner, or `null` when there is nothing to do. */
-export function getLegacyMigrationSummary(): LegacyMigrationSummary | null {
+export function getLegacyMigrationSummary(
+  userId?: string,
+): LegacyMigrationSummary | null {
   if (readStorage(MIGRATION_MARKER_KEY) !== null) return null;
+  if (userId && readStorage(migrationMarkerKey(userId)) !== null) return null;
 
   const snapshot = readLegacySnapshot();
   if (!snapshot) return null;
@@ -200,23 +219,26 @@ export function getLegacyMigrationSummary(): LegacyMigrationSummary | null {
 }
 
 /**
- * Record a completed migration. The legacy snapshot itself is intentionally
- * left untouched so the user can still recover it manually.
+ * Catat migrasi selesai untuk akun terkait dan bersihkan `LEGACY_STORAGE_KEY`
+ * agar akun lain pada browser bersama tidak melihat/mengimpor data lokal lama.
  */
 export function markLegacyMigrationComplete(
   summary: LegacyMigrationSummary,
+  userId?: string,
 ): boolean {
   if (typeof window === "undefined") return false;
 
   try {
     window.localStorage.setItem(
-      MIGRATION_MARKER_KEY,
+      migrationMarkerKey(userId),
       JSON.stringify({
         version: 1,
+        userId: userId ?? null,
         migratedAt: new Date().toISOString(),
         ...summary,
       }),
     );
+    clearLegacySnapshot();
     return true;
   } catch {
     return false;

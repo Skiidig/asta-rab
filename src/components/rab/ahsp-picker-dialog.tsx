@@ -29,7 +29,7 @@ import {
   analysisTotal,
   filterAhspAnalyses,
 } from "@/lib/ahsp";
-import { formatIDR } from "@/lib/format";
+import { formatIDRMoney } from "@/lib/format";
 import type { HierarchyContext } from "@/lib/rab-hierarchy";
 import type { AhspAnalysisDetail } from "@/types";
 
@@ -233,7 +233,7 @@ export function AhspPickerDialog({
                       </span>
                     </span>
                     <span className="shrink-0 text-[13px] font-medium tabular-nums text-foreground">
-                      {formatIDR(analysisTotal(analysis))}
+                      {formatIDRMoney(analysisTotal(analysis))}
                     </span>
                   </button>
                 </li>

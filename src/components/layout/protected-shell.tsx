@@ -2,6 +2,7 @@
 
 import { AuthGate } from "@/components/auth/auth-gate";
 import { AppShell } from "@/components/layout/app-shell";
+import { useAuth } from "@/components/providers/auth-provider";
 
 /**
  * Kerangka halaman yang hanya boleh dilihat pengguna yang sudah masuk.
@@ -15,9 +16,13 @@ export function ProtectedShell({
   title: string;
   children: React.ReactNode;
 }) {
+  const { user } = useAuth();
+
   return (
     <AuthGate>
-      <AppShell title={title}>{children}</AppShell>
+      <AppShell key={user?.id ?? "anonymous"} title={title}>
+        {children}
+      </AppShell>
     </AuthGate>
   );
 }

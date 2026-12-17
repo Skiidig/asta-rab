@@ -16,32 +16,40 @@ import { downloadRabPdf, rabPdfFileName } from "@/lib/rab-pdf";
  * dan berakhir pada pesan "tidak ditemukan".
  */
 export function useRabPdfExport() {
-  const { getDocumentDetail } = useData();
+  const { getExportSnapshot } = useData();
   const { user, companyProfile } = useAuth();
   const [exportingId, setExportingId] = useState<string | null>(null);
 
   const exportPdf = useCallback(
     async (documentId: string) => {
-      const detail = getDocumentDetail(documentId);
-
-      if (!detail) {
-        toast.error("Dokumen RAB tidak ditemukan", {
-          description: "Muat ulang halaman lalu coba lagi.",
-        });
-        return;
-      }
-
-      if (detail.items.length === 0) {
-        toast.info("Belum ada item pekerjaan", {
-          description:
-            "Tambahkan minimal satu item pekerjaan sebelum mengekspor PDF.",
-        });
-        return;
-      }
-
       setExportingId(documentId);
 
       try {
+        let detail;
+        try {
+          detail = await getExportSnapshot(documentId);
+        } catch (caught) {
+          toast.error("Perubahan belum tersimpan", {
+            description: `Ekspor dibatalkan. ${toErrorMessage(caught)}`,
+          });
+          return;
+        }
+
+        if (!detail) {
+          toast.error("Dokumen RAB tidak ditemukan", {
+            description: "Muat ulang halaman lalu coba lagi.",
+          });
+          return;
+        }
+
+        if (detail.items.length === 0) {
+          toast.info("Belum ada item pekerjaan", {
+            description:
+              "Tambahkan minimal satu item pekerjaan sebelum mengekspor PDF.",
+          });
+          return;
+        }
+
         const fileName = rabPdfFileName(detail);
         await downloadRabPdf(detail, {
           preparedBy: user?.email,
@@ -56,7 +64,7 @@ export function useRabPdfExport() {
         setExportingId(null);
       }
     },
-    [getDocumentDetail, user, companyProfile],
+    [getExportSnapshot, user, companyProfile],
   );
 
   return { exportPdf, exportingId };

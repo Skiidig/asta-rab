@@ -67,17 +67,32 @@ export function NumberInput({
   }
 
   function handleChange(raw: string) {
-    // Keep digits and separators only, so pasting "Rp 1.000" still works
-    // instead of being rejected silently.
-    const cleaned = raw.replace(/[^\d.,]/g, "");
+    // Keep digits, separators, and a leading minus so pasting "Rp 1.000"
+    // still works and negative input ("-5") stays visible for validation.
+    const withoutSign = raw.replace(/[^\d.,-]/g, "");
+    const negative = withoutSign.startsWith("-");
+    const unsigned = negative
+      ? withoutSign.slice(1).replace(/-/g, "")
+      : withoutSign.replace(/-/g, "");
+    const cleaned = negative ? `-${unsigned}` : unsigned;
     if (!allowDecimal && cleaned.includes(",")) return;
 
     setDraft(cleaned);
 
     const parsed = parseNumberInput(cleaned, { dotAsDecimal });
+
+    if (cleaned === "") {
+      // Hanya bidang yang benar-benar dikosongkan yang dianggap kosong.
+      if (raw.trim() === "" && value !== 0) onChange(null);
+      return;
+    }
+
+    // Draft non-kosong yang tidak valid (mis. "-", "-5", "1.2.3") ditolak
+    // tanpa memanggil onChange(null) supaya nilai tersimpan tidak menjadi 0.
+    if (parsed === null) return;
     // Nilai yang sama tidak perlu memicu penyimpanan (mis. mengetik ulang
     // angka yang identik dengan nilai tersimpan).
-    if (parsed !== null && parsed === value) return;
+    if (parsed === value) return;
     onChange(parsed);
   }
 

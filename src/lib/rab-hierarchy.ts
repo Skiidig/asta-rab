@@ -56,6 +56,51 @@ export type DisplayRow = HeadingRow | ItemRow | SubtotalRow;
 
 const LEVELS: HierarchyLevel[] = ["group", "subgroup", "item_group"];
 
+/**
+ * Jalur hierarki efektif untuk tampilan.
+ *
+ * Data lama/import yang hanya memiliki `itemGroupName` tanpa `subgroupName`
+ * dipromosikan menjadi subkelompok agar heading, subtotal, struktur pohon,
+ * indentasi, dan penempatan item tetap konsisten.
+ */
+export function effectiveHierarchyPath(item: {
+  groupName?: string | null;
+  subgroupName?: string | null;
+  itemGroupName?: string | null;
+}): {
+  groupName: string | null;
+  subgroupName: string | null;
+  itemGroupName: string | null;
+} {
+  const groupName = item.groupName ?? null;
+  const subgroupName = item.subgroupName ?? null;
+  const itemGroupName = item.itemGroupName ?? null;
+
+  if (groupName && !subgroupName && itemGroupName) {
+    return { groupName, subgroupName: itemGroupName, itemGroupName: null };
+  }
+
+  return { groupName, subgroupName, itemGroupName };
+}
+
+/** Kedalaman indentasi uraian item, konsisten dengan heading `buildDisplayRows`. */
+export function hierarchyIndent(item: {
+  groupName?: string | null;
+  subgroupName?: string | null;
+  itemGroupName?: string | null;
+}): number {
+  const path = effectiveHierarchyPath(item);
+  if (!path.groupName) return 0;
+  if (!path.subgroupName) return 1;
+  if (!path.itemGroupName) return 2;
+  return 3;
+}
+
+function normalizeLabel(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
 /** Apakah dokumen punya hierarki tersimpan? */
 export function hasHierarchy(
   items: Pick<RabWorkItem, "groupName" | "subgroupName" | "itemGroupName">[],
@@ -123,11 +168,8 @@ export function buildDisplayRows(items: RabWorkItem[]): DisplayRow[] {
   };
 
   for (const item of ordered) {
-    const labels = [
-      item.groupName ?? null,
-      item.subgroupName ?? null,
-      item.itemGroupName ?? null,
-    ];
+    const path = effectiveHierarchyPath(item);
+    const labels = [path.groupName, path.subgroupName, path.itemGroupName];
 
     // Tutup heading yang tidak lagi cocok dengan jalur item ini.
     let common = 0;
@@ -159,6 +201,9 @@ export function buildDisplayRows(items: RabWorkItem[]): DisplayRow[] {
           groupName: stack[0]?.label ?? null,
           subgroupName: stack[1]?.label ?? null,
           itemGroupName: stack[2]?.label ?? null,
+          // Item pertama pada blok ini menjadi jangkar agar klik "+" pada
+          // heading berlabel sama tetap masuk ke blok yang benar.
+          anchorItemId: item.id,
         },
       });
     }
@@ -181,11 +226,12 @@ export interface NewItemPlacement {
 }
 
 function matchesContext(item: RabWorkItem, context: HierarchyContext): boolean {
-  if (context.groupName && (item.groupName ?? null) !== context.groupName) return false;
-  if (context.subgroupName && (item.subgroupName ?? null) !== context.subgroupName) {
+  const path = effectiveHierarchyPath(item);
+  if (context.groupName && (path.groupName ?? null) !== context.groupName) return false;
+  if (context.subgroupName && (path.subgroupName ?? null) !== context.subgroupName) {
     return false;
   }
-  if (context.itemGroupName && (item.itemGroupName ?? null) !== context.itemGroupName) {
+  if (context.itemGroupName && (path.itemGroupName ?? null) !== context.itemGroupName) {
     return false;
   }
   return true;
@@ -270,6 +316,20 @@ export function buildAddItemPlacement(
   context?: HierarchyContext,
 ): NewItemPlacement {
   const ordered = sortWorkItems(items);
+  const allSorts = ordered
+    .map((item) => (typeof item.sortOrder === "number" ? item.sortOrder : null))
+    .filter((value): value is number => value !== null);
+
+  const nextNumericSort = (scopeSorts: number[]): number => {
+    const maxScope =
+      scopeSorts.length > 0 ? Math.max(...scopeSorts) : Math.max(...allSorts);
+    const nextSort = allSorts
+      .filter((value) => value > maxScope)
+      .sort((a, b) => a - b)[0];
+    return nextSort === undefined || nextSort > maxScope + 1
+      ? maxScope + 1
+      : maxScope;
+  };
 
   if (context?.anchorItemId) {
     const anchorIndex = ordered.findIndex(
@@ -281,90 +341,117 @@ export function buildAddItemPlacement(
       );
     }
 
-    const anchorGroup = ordered[anchorIndex].groupName?.trim();
-    if (!anchorGroup) {
+    const anchor = ordered[anchorIndex];
+    const anchorPath = effectiveHierarchyPath(anchor);
+    const hasExplicitLabels =
+      context.groupName !== undefined ||
+      context.subgroupName !== undefined ||
+      context.itemGroupName !== undefined;
+    const anchorGroup = normalizeLabel(anchorPath.groupName);
+
+    const target = hasExplicitLabels
+      ? {
+          groupName:
+            normalizeLabel(context.groupName) ?? anchorGroup,
+          subgroupName: normalizeLabel(context.subgroupName),
+          itemGroupName: normalizeLabel(context.itemGroupName),
+        }
+      : {
+          groupName: anchorGroup,
+          subgroupName: normalizeLabel(anchorPath.subgroupName),
+          itemGroupName: normalizeLabel(anchorPath.itemGroupName),
+        };
+
+    if (!target.groupName) {
       throw new Error(
         "Kelompok tujuan tidak lagi tersedia. Pilih kelompok lain.",
       );
     }
 
+    const targetGroup = target.groupName;
+    const targetSubgroup = target.subgroupName;
+    const targetItemGroup = target.itemGroupName;
+
+    const matchesTarget = (item: RabWorkItem) => {
+      const path = effectiveHierarchyPath(item);
+      if (normalizeLabel(path.groupName) !== targetGroup) return false;
+      if (
+        targetSubgroup &&
+        normalizeLabel(path.subgroupName) !== targetSubgroup
+      ) {
+        return false;
+      }
+      if (
+        targetItemGroup &&
+        normalizeLabel(path.itemGroupName) !== targetItemGroup
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    // Cakupan dikunci ke blok kontigu di sekitar anchor agar label heading
+    // yang berulang tidak digabung.
     let start = anchorIndex;
-    while (
-      start > 0 &&
-      (ordered[start - 1].groupName?.trim() ?? "") === anchorGroup
-    ) {
+    while (start > 0 && matchesTarget(ordered[start - 1])) {
       start -= 1;
     }
     let end = anchorIndex;
-    while (
-      end + 1 < ordered.length &&
-      (ordered[end + 1].groupName?.trim() ?? "") === anchorGroup
-    ) {
+    while (end + 1 < ordered.length && matchesTarget(ordered[end + 1])) {
       end += 1;
     }
 
-    const runSorts = ordered
+    const blockSorts = ordered
       .slice(start, end + 1)
       .map((item) => (typeof item.sortOrder === "number" ? item.sortOrder : null))
       .filter((value): value is number => value !== null);
-    const globalSorts = ordered
-      .map((item) => (typeof item.sortOrder === "number" ? item.sortOrder : null))
-      .filter((value): value is number => value !== null);
 
-    if (globalSorts.length === 0) {
-      return {
-        groupName: anchorGroup,
-        subgroupName: null,
-        itemGroupName: null,
-        sortOrder: null,
-      };
-    }
-
-    const maxScope =
-      runSorts.length > 0 ? Math.max(...runSorts) : Math.max(...globalSorts);
-    const nextSort = globalSorts
-      .filter((value) => value > maxScope)
-      .sort((a, b) => a - b)[0];
+    // Dokumen legacy (semua sortOrder null): bila blok sudah di ujung
+    // dokumen, item baru cukup mendapat null (tetap tampil paling akhir);
+    // bila sisip di tengah, kembalikan rank 1-based agar DataProvider dapat
+    // menginisialisasi nomor urut berurutan untuk item lama + baru.
     const sortOrder =
-      nextSort === undefined || nextSort > maxScope + 1
-        ? maxScope + 1
-        : maxScope;
+      allSorts.length === 0
+        ? ordered.length === 0 || end === ordered.length - 1
+          ? null
+          : end + 2
+        : nextNumericSort(blockSorts);
 
     return {
-      groupName: anchorGroup,
-      subgroupName: null,
-      itemGroupName: null,
+      groupName: targetGroup,
+      subgroupName: targetSubgroup,
+      itemGroupName: targetItemGroup,
       sortOrder,
     };
   }
 
   const inherited = context ?? lastContext(ordered);
-
-  const sorts = ordered
-    .map((item) => (typeof item.sortOrder === "number" ? item.sortOrder : null))
-    .filter((value): value is number => value !== null);
-
-  if (sorts.length === 0) {
-    return {
-      groupName: inherited?.groupName ?? null,
-      subgroupName: inherited?.subgroupName ?? null,
-      itemGroupName: inherited?.itemGroupName ?? null,
-      sortOrder: null,
-    };
-  }
-
-  const scope = inherited ? ordered.filter((item) => matchesContext(item, inherited)) : ordered;
+  const scope = inherited
+    ? ordered.filter((item) => matchesContext(item, inherited))
+    : ordered;
   const scopeSorts = scope
     .map((item) => (typeof item.sortOrder === "number" ? item.sortOrder : null))
     .filter((value): value is number => value !== null);
 
-  const maxScope = scopeSorts.length > 0 ? Math.max(...scopeSorts) : Math.max(...sorts);
-  const nextSort = sorts
-    .filter((value) => value > maxScope)
-    .sort((a, b) => a - b)[0];
-
-  const sortOrder =
-    nextSort === undefined || nextSort > maxScope + 1 ? maxScope + 1 : maxScope;
+  let sortOrder: number | null;
+  if (allSorts.length === 0) {
+    if (ordered.length === 0) {
+      sortOrder = null;
+    } else {
+      // Dokumen legacy (semua sortOrder null): bila sisipan di ujung dokumen,
+      // null sudah cukup; bila di tengah, kembalikan rank 1-based setelah item
+      // terakhir cakupan agar DataProvider menginisialisasi nomor urut
+      // berurutan untuk item lama + baru.
+      const lastScopeItem = scope[scope.length - 1];
+      const lastIndex = lastScopeItem
+        ? ordered.lastIndexOf(lastScopeItem)
+        : ordered.length - 1;
+      sortOrder =
+        lastIndex === ordered.length - 1 ? null : lastIndex + 2;
+    }
+  } else {
+    sortOrder = nextNumericSort(scopeSorts);
+  }
 
   return {
     groupName: inherited?.groupName ?? null,
@@ -379,37 +466,15 @@ export function lastContext(items: RabWorkItem[]): HierarchyContext | undefined 
   const ordered = sortWorkItems(items);
   const last = ordered[ordered.length - 1];
   if (!last) return undefined;
-  if (!last.groupName && !last.subgroupName && !last.itemGroupName) return undefined;
+
+  const path = effectiveHierarchyPath(last);
+  if (!path.groupName && !path.subgroupName && !path.itemGroupName) return undefined;
 
   return {
-    groupName: last.groupName ?? null,
-    subgroupName: last.subgroupName ?? null,
-    itemGroupName: last.itemGroupName ?? null,
+    groupName: path.groupName,
+    subgroupName: path.subgroupName,
+    itemGroupName: path.itemGroupName,
   };
-}
-
-/** Subtotal tiap cakupan (untuk laporan/uji); kunci = jalur label. */
-export function collectScopeTotals(items: RabWorkItem[]): {
-  group: Map<string, number>;
-  subgroup: Map<string, number>;
-  itemGroup: Map<string, number>;
-} {
-  const group = new Map<string, number>();
-  const subgroup = new Map<string, number>();
-  const itemGroup = new Map<string, number>();
-
-  for (const item of items) {
-    const amount = calculateItemAmount(item);
-    if (item.groupName) group.set(item.groupName, (group.get(item.groupName) ?? 0) + amount);
-    if (item.subgroupName) {
-      subgroup.set(item.subgroupName, (subgroup.get(item.subgroupName) ?? 0) + amount);
-    }
-    if (item.itemGroupName) {
-      itemGroup.set(item.itemGroupName, (itemGroup.get(item.itemGroupName) ?? 0) + amount);
-    }
-  }
-
-  return { group, subgroup, itemGroup };
 }
 
 export interface GroupSummaryRow {

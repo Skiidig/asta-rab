@@ -33,7 +33,7 @@ import {
   type AhspComponentInput,
 } from "@/lib/ahsp";
 import { toErrorMessage } from "@/lib/errors";
-import { formatIDR } from "@/lib/format";
+import { formatIDRMoney } from "@/lib/format";
 import type { AhspComponent, CatalogItem } from "@/types";
 
 const coefficientFormat = new Intl.NumberFormat("id-ID", {
@@ -236,7 +236,7 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
           <div>
             <dt className="text-[11px] text-muted-foreground">Harga satuan</dt>
             <dd className="mt-0.5 text-[15px] font-semibold text-foreground tabular-nums">
-              {formatIDR(total)}
+              {formatIDRMoney(total)}
             </dd>
           </div>
           <div>
@@ -311,7 +311,7 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
                   <p className="text-[13px] text-muted-foreground">
                     Subtotal{" "}
                     <span className="font-semibold text-foreground tabular-nums">
-                      {formatIDR(group.subtotal)}
+                      {formatIDRMoney(group.subtotal)}
                     </span>
                   </p>
                 </div>
@@ -349,10 +349,10 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
                           {coefficientFormat.format(component.coefficient)}
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap tabular-nums">
-                          {formatIDR(component.unitPrice)}
+                          {formatIDRMoney(component.unitPrice)}
                         </TableCell>
                         <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
-                          {formatIDR(
+                          {formatIDRMoney(
                             componentCost(component.coefficient, component.unitPrice),
                           )}
                         </TableCell>
@@ -395,7 +395,7 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
                 </p>
               </div>
               <p className="text-lg font-semibold tracking-tight text-primary tabular-nums">
-                {formatIDR(total)}
+                {formatIDRMoney(total)}
               </p>
             </div>
           </div>

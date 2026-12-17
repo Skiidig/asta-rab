@@ -22,23 +22,40 @@ export function ExportExcelButton({
   documentId: string;
   className?: string;
 }) {
-  const { getDocumentDetail } = useData();
+  const { getExportSnapshot } = useData();
   const { companyProfile } = useAuth();
   const [exporting, setExporting] = useState(false);
 
   async function handleExport() {
-    const detail = getDocumentDetail(documentId);
-
-    if (!detail) {
-      toast.error("Dokumen RAB tidak ditemukan", {
-        description: "Muat ulang halaman lalu coba lagi.",
-      });
-      return;
-    }
-
+    if (exporting) return;
     setExporting(true);
 
     try {
+      let detail;
+      try {
+        detail = await getExportSnapshot(documentId);
+      } catch (caught) {
+        toast.error("Perubahan belum tersimpan", {
+          description: `Ekspor dibatalkan. ${toErrorMessage(caught)}`,
+        });
+        return;
+      }
+
+      if (!detail) {
+        toast.error("Dokumen RAB tidak ditemukan", {
+          description: "Muat ulang halaman lalu coba lagi.",
+        });
+        return;
+      }
+
+      if (detail.items.length === 0) {
+        toast.info("Belum ada item pekerjaan", {
+          description:
+            "Tambahkan minimal satu item pekerjaan sebelum mengekspor Excel.",
+        });
+        return;
+      }
+
       const fileName = rabExcelFileName(detail);
       await downloadRabExcel(detail, companyProfile);
       toast.success("Excel berhasil dibuat", { description: fileName });

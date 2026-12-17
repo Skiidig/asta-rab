@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { useAuth } from "@/components/providers/auth-provider";
 
 import {
   deleteAhspAnalysisRecord,
@@ -31,17 +33,22 @@ function sortByName(items: AhspAnalysisDetail[]) {
  * lalu memperbarui state lokal.
  */
 export function useAhsp() {
+  const { user } = useAuth();
   const [analyses, setAnalyses] = useState<AhspAnalysisDetail[]>([]);
   const [status, setStatus] = useState<AhspStatus>("loading");
   const [error, setError] = useState<string | null>(null);
+  const loadTokenRef = useRef(0);
 
   const load = useCallback(async () => {
+    const token = ++loadTokenRef.current;
     try {
       const data = await fetchAhspAnalyses();
+      if (loadTokenRef.current !== token) return;
       setAnalyses(data);
       setStatus("ready");
       setError(null);
     } catch (caught) {
+      if (loadTokenRef.current !== token) return;
       setStatus("error");
       setError(toErrorMessage(caught, "Gagal memuat analisis AHSP."));
     }
@@ -56,9 +63,16 @@ export function useAhsp() {
   useEffect(() => {
     // Dijadwalkan di luar body effect (aturan react-hooks/set-state-in-effect).
     queueMicrotask(() => {
+      setAnalyses([]);
+      setStatus("loading");
+      setError(null);
       void load();
     });
-  }, [load]);
+
+    return () => {
+      loadTokenRef.current += 1;
+    };
+  }, [load, user?.id]);
 
   const createAnalysis = useCallback(async (input: AhspAnalysisInput) => {
     const created = await createAhspAnalysisRecord(input);

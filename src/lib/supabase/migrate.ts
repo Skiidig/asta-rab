@@ -7,25 +7,10 @@ import { sanitizeNumber } from "@/lib/rab-calc";
 
 import { getSupabaseClient } from "./client";
 import { normalizeDate } from "./data";
-
-interface SupabaseErrorLike {
-  message?: string;
-  details?: string;
-  hint?: string;
-}
-
-function describeError(error: SupabaseErrorLike | null) {
-  if (!error) return "";
-  return [error.message, error.details, error.hint]
-    .filter((part): part is string => Boolean(part && part.trim()))
-    .join(" — ");
-}
+import { mapSupabaseError, type SupabaseErrorLike } from "./errors";
 
 function migrationError(action: string, error: SupabaseErrorLike | null) {
-  const detail = describeError(error);
-  return new Error(
-    `Migrasi gagal saat ${action}.${detail ? ` ${detail}` : ""}`,
-  );
+  return mapSupabaseError(`Migrasi gagal saat ${action}`, error);
 }
 
 function createUuid() {
@@ -168,10 +153,9 @@ export async function migrateLegacySnapshot(
         .in("id", projectIds);
 
       if (rollbackError) {
-        const detail = describeError(rollbackError);
+        const mapped = mapSupabaseError("Rollback otomatis juga gagal", rollbackError);
         rollbackNote =
-          " Rollback otomatis juga gagal" +
-          `${detail ? `: ${detail}` : "."} ` +
+          ` ${mapped.message} ` +
           "Hapus proyek hasil migrasi secara manual sebelum mencoba lagi.";
       }
     }
