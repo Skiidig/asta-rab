@@ -57,6 +57,7 @@ next-env.d.ts
 .cursor/
 .claude/
 .vscode/
+opencode.json
 
 # File kunci, log, & folder sementara tambahan
 *.key
