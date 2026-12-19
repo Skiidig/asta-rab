@@ -1899,13 +1899,11 @@ test("buildAddItemPlacement: padded context labels are trimmed for both scope an
   });
 });
 
-test("buildAddItemPlacement: mixed null-block + numeric document falls back to global max (characterized, Wave 2)", () => {
-  // The G block has no numeric sortOrder while a later H item does. The
-  // current fallback uses the document-wide max, so the placement value
-  // would sort outside the G block. DataProvider only reindexes fully
-  // legacy (all-null) documents, so a correct fix needs provider-side
-  // reindexing (out of scope for this file). Locked here to make any
-  // future behavior change a conscious decision.
+test("buildAddItemPlacement: mixed null-block + numeric document signals rank reindex (fixed in Wave 2)", () => {
+  // The G block has no numeric sortOrder while a later H item does.
+  // In Wave 2, buildAddItemPlacement returns the 1-based insertion rank
+  // inside the sorted display order plus `needsSortReindex: true` so
+  // DataProvider.addWorkItem reindexes 1..n and keeps the item inside block G.
   const mixed = [
     item("a", { groupName: "G" }),
     item("b", { groupName: "G" }),
@@ -1916,7 +1914,8 @@ test("buildAddItemPlacement: mixed null-block + numeric document falls back to g
     anchorItemId: "a",
   });
   assert.equal(placement.groupName, "G");
-  assert.equal(placement.sortOrder, 6);
+  assert.equal(placement.sortOrder, 4);
+  assert.equal(placement.needsSortReindex, true);
 });
 
 /* -------------------------------------------------------------------------- */

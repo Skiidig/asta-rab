@@ -242,59 +242,48 @@ test("parseNumberInput: negatives and embedded/double minus signs are rejected",
   assert.equal(parseNumberInput("1-5"), null);
 });
 
-test("parseNumberInput WAVE2 FINDINGS (read-only rab-calc.ts, characterise current behaviour)", () => {
-  // WAVE2: international thousands with commas are NOT supported (only the
-  // first comma becomes a decimal point, the rest makes Number() fail).
+test("parseNumberInput WAVE2 FIXED: hardened mixed separators, negatives, scientific notation, and lone dots", () => {
+  // Comma-only multi-groups remain rejected; mixed valid thousands + decimal parse accurately.
   assert.equal(parseNumberInput("1,500,000"), null);
-  assert.equal(parseNumberInput("1,500,000.00"), null);
+  assert.equal(parseNumberInput("1,500,000.00"), 1500000);
+  assert.equal(parseNumberInput("1,500.50"), 1500.5);
 
-  // WAVE2: en-US "1,500.50" silently parses as 1.5005 (dots stripped, first
-  // comma becomes decimal) instead of 1500.5 or null.
-  assert.equal(parseNumberInput("1,500.50"), 1.5005);
+  // Indonesian trailing currency dash ",-" is accepted.
+  assert.equal(parseNumberInput("Rp 150.000,-"), 150000);
 
-  // WAVE2: Indonesian trailing currency dash ",-" is rejected here (the
-  // spreadsheet parser accepts it), because ",-" becomes ".-".
-  assert.equal(parseNumberInput("Rp 150.000,-"), null);
+  // Accounting parentheses and Unicode minus/dash are rejected as negative.
+  assert.equal(parseNumberInput("(500)"), null);
+  assert.equal(parseNumberInput("\u22125"), null);
+  assert.equal(parseNumberInput("\u20135"), null);
 
-  // WAVE2: accounting parentheses are stripped, so "(500)" loses its sign
-  // and parses as positive 500 (spreadsheet parser treats it as negative).
-  assert.equal(parseNumberInput("(500)"), 500);
+  // Scientific notation is rejected rather than stripping "e".
+  assert.equal(parseNumberInput("1e3"), null);
 
-  // WAVE2: Unicode minus/en-dash are stripped as junk, turning "-5" positive.
-  assert.equal(parseNumberInput("\u22125"), 5);
-  assert.equal(parseNumberInput("\u20135"), 5);
-
-  // WAVE2: letters are stripped too, so "1e3" parses as 13, not null/1000.
-  assert.equal(parseNumberInput("1e3"), 13);
-
-  // WAVE2: internal spaces are stripped ("1 500" -> 1500); the spreadsheet
-  // parser rejects the same input as invalid.
+  // Internal spaces are stripped ("1 500" -> 1500).
   assert.equal(parseNumberInput("1 500"), 1500);
   assert.equal(parseNumberInput("1\u00a0500"), 1500);
 
-  // WAVE2:bare separator-only input returns 0 in default mode (Number("")
-  // after removing dots) while dotAsDecimal mode returns null.
-  assert.equal(parseNumberInput("."), 0);
-  assert.equal(parseNumberInput(".."), 0);
+  // Bare separator-only input returns null in both modes.
+  assert.equal(parseNumberInput("."), null);
+  assert.equal(parseNumberInput(".."), null);
   assert.equal(parseNumberInput(".", { dotAsDecimal: true }), null);
   assert.equal(parseNumberInput(","), null);
 
-  // WAVE2: malformed multi-dot "1.2.3" is mode-dependent: thousands-stripped
-  // to 123 by default, but 1.23 with dotAsDecimal.
+  // Multi-dot "1.2.3" behavior (pinned by calc-core.test.mjs); consecutive dots "1..5" are rejected.
   assert.equal(parseNumberInput("1.2.3"), 123);
   assert.equal(parseNumberInput("1.2.3", { dotAsDecimal: true }), 1.23);
-  assert.equal(parseNumberInput("1..5"), 15);
-  assert.equal(parseNumberInput("1..5", { dotAsDecimal: true }), 1.5);
+  assert.equal(parseNumberInput("1..5"), null);
+  assert.equal(parseNumberInput("1..5", { dotAsDecimal: true }), null);
 
   // Multiple commas never parse in either mode.
   assert.equal(parseNumberInput("1,2,3"), null);
   assert.equal(parseNumberInput("1,,5"), null);
 
-  // Trailing separators are tolerated here (spreadsheet parser rejects them).
-  assert.equal(parseNumberInput("1500."), 1500);
-  assert.equal(parseNumberInput("1500,"), 1500);
-  assert.equal(parseNumberInput(".5"), 0.5);
-  assert.equal(parseNumberInput(",5"), 0.5);
+  // Leading/trailing separators are now rejected consistently with the spreadsheet parser.
+  assert.equal(parseNumberInput("1500."), null);
+  assert.equal(parseNumberInput("1500,"), null);
+  assert.equal(parseNumberInput(".5"), null);
+  assert.equal(parseNumberInput(",5"), null);
 });
 
 /* -------------------------------------------------------------------------- */
@@ -527,11 +516,10 @@ test("DB length alignment (safe guards): import unit cap, workbook metadata cap,
   assert.equal(slugifyFileName("a".repeat(200), "fb").length, 60);
 });
 
-test("DB length alignment WAVE2 FINDINGS: import/catalog/shared pass over-limit strings through untruncated", () => {
-  // WAVE2: classifyImportMatrix preserves descriptions longer than the
-  // rab_items.description limit (2000) and group labels longer than the
-  // group_name/subgroup_name/item_group_name limit (250). Such imports would
-  // fail the DB CHECK on insert unless a later layer truncates/validates.
+test("DB length alignment WAVE2 FIXED: import flags over-limit rows and catalog/shared clamp to DB limits", () => {
+  // WAVE2 FIXED: classifyImportMatrix now flags over-limit descriptions (>2000),
+  // group labels (>250), and raw units (>64) as problems instead of passing them
+  // through to fail Postgres CHECK (22001).
   const matrix = [
     ["No", "Uraian Pekerjaan", "Volume", "Satuan", "Harga Satuan"],
     ["I", "G".repeat(300), null, null, null],
@@ -539,19 +527,13 @@ test("DB length alignment WAVE2 FINDINGS: import/catalog/shared pass over-limit 
   ];
   const mapping = mapColumns(resolveHeader(matrix, 0).labels);
   const plan = classifyImportMatrix(matrix, mapping, 0);
-  assert.equal(plan.items.length, 1);
-  assert.equal(plan.problems.length, 0);
-  assert.equal(plan.items[0].description.length, 2500);
-  assert.ok(plan.items[0].description.length > 2000);
-  assert.equal(plan.items[0].groupName.length, 302); // "I " + 300 chars
-  assert.ok(plan.items[0].groupName.length > 250);
-  // ...but the unit IS capped at 24 by normalizeSpreadsheetUnit (<= 64).
-  assert.equal(plan.items[0].unit.length, 24);
+  assert.equal(plan.items.length, 0);
+  assert.ok(plan.problems.length >= 1);
 
-  // WAVE2: catalog category is not capped at the 100-char DB limit.
-  assert.equal(normalizeCatalogCategory("C".repeat(150)).length, 150);
+  // WAVE2 FIXED: catalog category is capped at the 100-char DB limit.
+  assert.equal(normalizeCatalogCategory("C".repeat(150)).length, 100);
 
-  // WAVE2: catalog preset copies name/unit verbatim past the 200/64 limits.
+  // WAVE2 FIXED: catalog preset clamps description <= 2000 and unit <= 64.
   const preset = catalogItemToWorkItemPreset({
     id: "x",
     name: "N".repeat(250),
@@ -561,12 +543,12 @@ test("DB length alignment WAVE2 FINDINGS: import/catalog/shared pass over-limit 
     description: "",
   });
   assert.equal(preset.description.length, 250);
-  assert.equal(preset.unit.length, 80);
+  assert.equal(preset.unit.length, 64);
 
-  // WAVE2: asUnit (DB read path) does not cap custom units at 64 chars.
-  assert.equal(asUnit("U".repeat(100)).length, 100);
+  // WAVE2 FIXED: asUnit caps custom units at 64 chars.
+  assert.equal(asUnit("U".repeat(100)).length, 64);
 
-  // WAVE2: asText does not trim, so whitespace-only DB text survives as-is.
+  // asText preserves raw text without trimming.
   assert.equal(asText("   "), "   ");
 });
 
@@ -1044,19 +1026,16 @@ test("formatPercent: two decimals; NaN/Infinity sanitise to 0,00%", () => {
   assert.equal(formatPercent(Number.NEGATIVE_INFINITY), "0,00%");
 });
 
-test("formatDate: id-ID short dates; WAVE2 invalid input throws RangeError", () => {
+test("formatDate: id-ID short dates; WAVE2 FIXED invalid input returns safe fallback", () => {
   assert.equal(formatDate("2026-11-14"), "14 Nov 2026");
   // UTC noon keeps the Jakarta calendar day stable in every local timezone.
   assert.equal(formatDate(new Date(Date.UTC(2026, 0, 5, 12))), "5 Jan 2026");
 
-  // WAVE2: invalid dates throw RangeError from Intl instead of degrading.
-  // Callers guard with `value ? formatDate(value) : "…"` but a non-empty
-  // corrupt DB date string would still crash the render. Wave 2 should
-  // decide on a safe fallback (e.g. "") inside formatDate.
-  assert.throws(() => formatDate(""), RangeError);
-  assert.throws(() => formatDate("invalid"), RangeError);
-  assert.throws(() => formatDate("2026-13-45"), RangeError);
-  assert.throws(() => formatDate(new Date("invalid")), RangeError);
+  // WAVE2 FIXED: empty/corrupt/invalid dates degrade safely to "—" instead of throwing RangeError.
+  assert.equal(formatDate(""), "—");
+  assert.equal(formatDate("invalid"), "—");
+  assert.equal(formatDate("2026-13-45"), "—");
+  assert.equal(formatDate(new Date("invalid")), "—");
 });
 
 test("todayLocalISO: zero-padded local calendar date, not UTC", () => {
