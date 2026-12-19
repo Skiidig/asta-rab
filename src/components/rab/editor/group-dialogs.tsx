@@ -1,6 +1,11 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import {
+  useRef,
+  useState,
+  type ComponentProps,
+  type FormEvent,
+} from "react";
 import { FolderInput, FolderPlus, Loader2, Pencil } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -118,10 +123,12 @@ export function CreateGroupDialog({
   state,
   onOpenChange,
   onSubmit,
+  finalFocus,
 }: {
   state: CreateGroupDialogState;
   onOpenChange: (open: boolean) => void;
   onSubmit: (input: CreateGroupInput) => Promise<unknown>;
+  finalFocus?: ComponentProps<typeof DialogContent>["finalFocus"];
 }) {
   const [name, setName] = useState("");
   const [subgroupName, setSubgroupName] = useState("");
@@ -167,6 +174,7 @@ export function CreateGroupDialog({
     const trimmed = name.trim();
     if (!trimmed) {
       setError(emptyNameError);
+      document.getElementById("create-group-name")?.focus();
       return;
     }
 
@@ -211,7 +219,11 @@ export function CreateGroupDialog({
         onOpenChange(next);
       }}
     >
-      <DialogContent className="max-w-md" aria-busy={busy || undefined}>
+      <DialogContent
+        className="max-w-md"
+        aria-busy={busy || undefined}
+        finalFocus={finalFocus}
+      >
         <form onSubmit={handleSubmit} noValidate>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
@@ -232,8 +244,9 @@ export function CreateGroupDialog({
                 placeholder={primaryPlaceholder}
                 autoFocus
                 autoComplete="off"
-                maxLength={160}
+                maxLength={250}
                 aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "create-group-error" : undefined}
                 disabled={busy}
               />
             </div>
@@ -251,7 +264,7 @@ export function CreateGroupDialog({
                   }}
                   placeholder="Opsional, mis. A. Pekerjaan Tanah"
                   autoComplete="off"
-                  maxLength={160}
+                  maxLength={250}
                   disabled={busy}
                 />
                 <p className="text-xs text-muted-foreground">
@@ -262,6 +275,7 @@ export function CreateGroupDialog({
 
             {error ? (
               <p
+                id="create-group-error"
                 role="alert"
                 className="rounded-lg border border-danger-border bg-danger-soft px-3 py-2 text-[13px] text-danger"
               >
@@ -302,10 +316,12 @@ export function RenameGroupDialog({
   state,
   onOpenChange,
   onSubmit,
+  finalFocus,
 }: {
   state: RenameGroupDialogState;
   onOpenChange: (open: boolean) => void;
   onSubmit: (nextName: string) => Promise<void>;
+  finalFocus?: ComponentProps<typeof DialogContent>["finalFocus"];
 }) {
   const [name, setName] = useState(state.label);
   const [busy, setBusy] = useState(false);
@@ -333,10 +349,12 @@ export function RenameGroupDialog({
     const trimmed = name.trim();
     if (!trimmed) {
       setError(`Nama ${levelLabel} baru wajib diisi.`);
+      document.getElementById("rename-group-name")?.focus();
       return;
     }
     if (trimmed === currentName) {
       setError("Nama baru sama dengan nama saat ini.");
+      document.getElementById("rename-group-name")?.focus();
       return;
     }
 
@@ -362,7 +380,11 @@ export function RenameGroupDialog({
         onOpenChange(next);
       }}
     >
-      <DialogContent className="max-w-md" aria-busy={busy || undefined}>
+      <DialogContent
+        className="max-w-md"
+        aria-busy={busy || undefined}
+        finalFocus={finalFocus}
+      >
         <form onSubmit={handleSubmit} noValidate>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
@@ -387,14 +409,16 @@ export function RenameGroupDialog({
                 }}
                 autoFocus
                 autoComplete="off"
-                maxLength={160}
+                maxLength={250}
                 aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "rename-group-error" : undefined}
                 disabled={busy}
               />
             </div>
 
             {error ? (
               <p
+                id="rename-group-error"
                 role="alert"
                 className="rounded-lg border border-danger-border bg-danger-soft px-3 py-2 text-[13px] text-danger"
               >
@@ -467,11 +491,13 @@ export function MoveItemToGroupDialog({
   options,
   onOpenChange,
   onSubmit,
+  finalFocus,
 }: {
   item: RabWorkItem;
   options: MoveTargetOption[];
   onOpenChange: (open: boolean) => void;
   onSubmit: (targetPath: HierarchyContext) => Promise<void>;
+  finalFocus?: ComponentProps<typeof DialogContent>["finalFocus"];
 }) {
   const [selectedId, setSelectedId] = useState("");
   const [busy, setBusy] = useState(false);
@@ -522,6 +548,11 @@ export function MoveItemToGroupDialog({
     const selected = allOptions.find((option) => option.id === selectedId);
     if (!selected) {
       setError("Pilih kelompok tujuan terlebih dahulu.");
+      document
+        .querySelector<HTMLInputElement>(
+          'input[name="move-target-group"]:not([disabled])',
+        )
+        ?.focus();
       return;
     }
 
@@ -547,7 +578,11 @@ export function MoveItemToGroupDialog({
         onOpenChange(next);
       }}
     >
-      <DialogContent className="max-w-md" aria-busy={busy || undefined}>
+      <DialogContent
+        className="max-w-md"
+        aria-busy={busy || undefined}
+        finalFocus={finalFocus}
+      >
         <form onSubmit={handleSubmit} noValidate>
           <DialogHeader>
             <DialogTitle>Pindah Kelompok</DialogTitle>
@@ -564,6 +599,8 @@ export function MoveItemToGroupDialog({
             <div
               role="radiogroup"
               aria-label="Kelompok tujuan"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? "move-group-error" : undefined}
               className="max-h-64 space-y-0.5 overflow-y-auto rounded-lg border border-border bg-background/40 p-1.5"
             >
               {allOptions.map((option) => {
@@ -607,6 +644,7 @@ export function MoveItemToGroupDialog({
 
             {error ? (
               <p
+                id="move-group-error"
                 role="alert"
                 className="rounded-lg border border-danger-border bg-danger-soft px-3 py-2 text-[13px] text-danger"
               >

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -41,13 +41,44 @@ export function DocumentHeader({
 }) {
   const [draft, setDraft] = useState(title);
   const [editing, setEditing] = useState(false);
+  const titleButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusRef = useRef(false);
+  const cancellingRef = useRef(false);
+  const endingRef = useRef(false);
 
-  function commit() {
+  useEffect(() => {
+    if (!editing && restoreFocusRef.current) {
+      restoreFocusRef.current = false;
+      titleButtonRef.current?.focus();
+    }
+  }, [editing]);
+
+  function beginEditing() {
+    endingRef.current = false;
+    cancellingRef.current = false;
+    setDraft(title);
+    setEditing(true);
+  }
+
+  function commit(restoreFocus: boolean) {
+    if (endingRef.current) return;
+    endingRef.current = true;
+    if (cancellingRef.current) return;
     const next = draft.trim();
     const resolved = next.length > 0 ? next : title;
     if (resolved !== title) onTitleChange(resolved);
     setDraft(resolved);
     setEditing(false);
+    if (restoreFocus) restoreFocusRef.current = true;
+  }
+
+  function cancel() {
+    if (endingRef.current) return;
+    endingRef.current = true;
+    cancellingRef.current = true;
+    setDraft(title);
+    setEditing(false);
+    restoreFocusRef.current = true;
   }
 
   return (
@@ -70,16 +101,17 @@ export function DocumentHeader({
               <input
                 autoFocus
                 value={draft}
+                maxLength={200}
                 onChange={(event) => setDraft(event.target.value)}
-                onBlur={commit}
+                onBlur={() => commit(false)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
                     event.preventDefault();
-                    commit();
+                    commit(true);
                   }
                   if (event.key === "Escape") {
-                    setDraft(title);
-                    setEditing(false);
+                    event.preventDefault();
+                    cancel();
                   }
                 }}
                 aria-label="Judul dokumen RAB"
@@ -87,11 +119,9 @@ export function DocumentHeader({
               />
             ) : (
               <button
+                ref={titleButtonRef}
                 type="button"
-                onClick={() => {
-                  setDraft(title);
-                  setEditing(true);
-                }}
+                onClick={beginEditing}
                 title="Klik untuk mengubah judul"
                 className="mt-2 block max-w-full rounded-md text-left text-xl font-semibold tracking-tight text-foreground transition-colors hover:text-primary sm:text-[22px]"
               >

@@ -125,6 +125,17 @@ function UnitSelect({
   useEffect(() => {
     if (!active && restoreFocusRef.current) {
       restoreFocusRef.current = false;
+      const currentFocus = document.activeElement;
+      // Jangan rebut fokus bila pengguna sengaja berpindah ke kontrol lain
+      // (klik/Tab keluar) — hanya pulihkan bila fokus hilang ke <body>.
+      if (
+        currentFocus &&
+        currentFocus !== document.body &&
+        currentFocus instanceof HTMLElement &&
+        document.contains(currentFocus)
+      ) {
+        return;
+      }
       buttonRef.current?.focus();
     }
   }, [active]);
@@ -172,15 +183,12 @@ function UnitSelect({
       items={options}
       value={value}
       defaultOpen
-      onOpenChange={(nextOpen, eventDetails) => {
+      onOpenChange={(nextOpen) => {
         if (!nextOpen) {
-          if (
-            eventDetails.reason === "escape-key" ||
-            eventDetails.reason === "item-press" ||
-            eventDetails.reason === "trigger-press"
-          ) {
-            restoreFocusRef.current = true;
-          }
+          // Pulihkan fokus ke tombol satuan untuk semua alasan penutupan;
+          // efek di atas tidak akan merebut fokus yang sudah berpindah
+          // dengan sengaja ke kontrol lain.
+          restoreFocusRef.current = true;
           setActive(false);
         }
       }}
@@ -224,6 +232,10 @@ function ItemRowMenu({
   onReorder,
   onRequestMove,
   onRemove,
+  open: openProp,
+  onOpenChange: onOpenChangeProp,
+  menuFinalFocus,
+  autoFocusFirstItem = false,
 }: {
   itemId: string;
   description: string;
@@ -233,17 +245,54 @@ function ItemRowMenu({
   onReorder?: (id: string, direction: "up" | "down") => void;
   onRequestMove?: (id: string) => void;
   onRemove: (id: string) => void;
+  /** Bila diisi, menu dikendalikan induk (dipakai Shift+F10). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  menuFinalFocus?: () => HTMLElement | null;
+  autoFocusFirstItem?: boolean;
 }) {
   const [active, setActive] = useState(false);
+  const activeItem = openProp ?? active;
+  const setItemOpen = useCallback(
+    (nextOpen: boolean) => {
+      if (onOpenChangeProp) onOpenChangeProp(nextOpen);
+      else setActive(nextOpen);
+    },
+    [onOpenChangeProp],
+  );
+
+  useEffect(() => {
+    if (!activeItem || !autoFocusFirstItem) return;
+    let rafId = 0;
+    let cancelled = false;
+    const attempt = (remaining: number) => {
+      if (cancelled) return;
+      const firstItem = document.querySelector<HTMLElement>(
+        '[data-slot="dropdown-menu-content"] [data-slot="dropdown-menu-item"]:not([data-disabled="true"])',
+      );
+      if (firstItem) {
+        firstItem.focus();
+        return;
+      }
+      if (remaining > 0) {
+        rafId = requestAnimationFrame(() => attempt(remaining - 1));
+      }
+    };
+    rafId = requestAnimationFrame(() => attempt(5));
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [activeItem, autoFocusFirstItem]);
   const triggerClassName = cn(
     "inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color,color] outline-none hover:bg-foreground/[0.05] hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-primary/40",
-    active
+    activeItem
       ? "opacity-100"
       : "opacity-50 group-hover:opacity-100 group-focus-within:opacity-100",
   );
   const ariaLabel = `Aksi baris ${number}: ${description || "tanpa uraian"}`;
 
-  if (!active) {
+  if (!activeItem) {
     return (
       <button
         type="button"
@@ -251,7 +300,7 @@ function ItemRowMenu({
         aria-label={ariaLabel}
         aria-haspopup="menu"
         aria-expanded={false}
-        onClick={() => setActive(true)}
+        onClick={() => setItemOpen(true)}
         className={triggerClassName}
       >
         <MoreHorizontal className="size-4" aria-hidden />
@@ -261,9 +310,9 @@ function ItemRowMenu({
 
   return (
     <DropdownMenu
-      defaultOpen
+      open={activeItem}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) setActive(false);
+        setItemOpen(nextOpen);
       }}
     >
       <DropdownMenuTrigger
@@ -278,7 +327,13 @@ function ItemRowMenu({
       >
         <MoreHorizontal className="size-4" aria-hidden />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48">
+      <DropdownMenuContent
+        align="end"
+        className="w-48"
+        finalFocus={
+          menuFinalFocus ? () => menuFinalFocus() ?? true : undefined
+        }
+      >
         {onReorder ? (
           <>
             <DropdownMenuItem
@@ -339,6 +394,11 @@ const ItemRowView = memo(function ItemRowView({
   onRequestMoveItem,
   onFocusItem,
   onBlurItem,
+  ariaRowIndex,
+  isMenuOpen,
+  onMenuOpenChange,
+  menuFinalFocus,
+  menuAutoFocusFirstItem = false,
 }: {
   row: ItemRow;
   canMoveUp: boolean;
@@ -350,6 +410,11 @@ const ItemRowView = memo(function ItemRowView({
   /** Dipakai agar baris yang sedang diedit tetap tampil saat pencarian aktif. */
   onFocusItem: (id: string) => void;
   onBlurItem: (id: string) => void;
+  ariaRowIndex?: number;
+  isMenuOpen?: boolean;
+  onMenuOpenChange?: (itemId: string, open: boolean) => void;
+  menuFinalFocus?: () => HTMLElement | null;
+  menuAutoFocusFirstItem?: boolean;
 }) {
   const { item, number } = row;
   const amount = calculateItemAmount(item);
@@ -358,6 +423,7 @@ const ItemRowView = memo(function ItemRowView({
   return (
     <tr
       data-item-id={item.id}
+      aria-rowindex={ariaRowIndex}
       className="group border-b border-border transition-colors hover:bg-background/50 focus-within:bg-background/50"
     >
       <td className="px-3 py-1.5 text-[13px] text-muted-foreground tabular-nums">
@@ -376,13 +442,14 @@ const ItemRowView = memo(function ItemRowView({
           }
           onFocus={() => onFocusItem(item.id)}
           onBlur={() => onBlurItem(item.id)}
+          maxLength={2000}
           placeholder="Contoh: Pekerjaan pondasi batu kali"
           aria-label={`Uraian pekerjaan baris ${number}`}
           aria-invalid={missingDescription || undefined}
           className={cn(
             "h-9 w-full rounded-md border border-transparent bg-transparent px-2 text-[13px] text-foreground outline-none transition-colors",
             "hover:border-border focus-visible:border-primary focus-visible:bg-surface focus-visible:ring-2 focus-visible:ring-primary/20",
-            "placeholder:text-muted-foreground/80",
+            "placeholder:text-muted-foreground",
             missingDescription &&
               "border-warning-border bg-warning-soft focus-visible:border-warning focus-visible:ring-warning/30",
           )}
@@ -432,6 +499,14 @@ const ItemRowView = memo(function ItemRowView({
           onReorder={onReorderItem}
           onRequestMove={onRequestMoveItem}
           onRemove={onRemoveItem}
+          open={isMenuOpen}
+          onOpenChange={
+            onMenuOpenChange
+              ? (nextOpen) => onMenuOpenChange(item.id, nextOpen)
+              : undefined
+          }
+          menuFinalFocus={menuFinalFocus}
+          autoFocusFirstItem={menuAutoFocusFirstItem}
         />
       </td>
     </tr>
@@ -447,7 +522,12 @@ const ItemRowView = memo(function ItemRowView({
     prev.onReorderItem === next.onReorderItem &&
     prev.onRequestMoveItem === next.onRequestMoveItem &&
     prev.onFocusItem === next.onFocusItem &&
-    prev.onBlurItem === next.onBlurItem,
+    prev.onBlurItem === next.onBlurItem &&
+    prev.ariaRowIndex === next.ariaRowIndex &&
+    prev.isMenuOpen === next.isMenuOpen &&
+    prev.onMenuOpenChange === next.onMenuOpenChange &&
+    prev.menuFinalFocus === next.menuFinalFocus &&
+    prev.menuAutoFocusFirstItem === next.menuAutoFocusFirstItem,
 );
 
 const HEADING_STYLES: Record<0 | 1 | 2, string> = {
@@ -474,6 +554,7 @@ const HeadingRowView = memo(
     addDisabled,
     onRequestRename,
     onRequestAddChild,
+    ariaRowIndex,
   }: {
     row: HeadingRow;
     /** Ringkasan hanya untuk heading GROUP (depth 0). */
@@ -491,11 +572,15 @@ const HeadingRowView = memo(
     onRequestRename?: (row: HeadingRow) => void;
     /** Buka dialog tambah subkelompok/kelompok item di bawah heading ini. */
     onRequestAddChild?: (row: HeadingRow) => void;
+    ariaRowIndex?: number;
   }) {
     const isGroup = row.depth === 0;
 
     return (
-      <tr className={cn("border-b border-border/70", HEADING_STYLES[row.depth])}>
+      <tr
+        aria-rowindex={ariaRowIndex}
+        className={cn("border-b border-border/70", HEADING_STYLES[row.depth])}
+      >
         <td colSpan={6} className={cn("px-3 py-2 text-[13px]", HEADING_INDENT[row.depth])}>
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="min-w-0 break-words">{row.label}</span>
@@ -601,7 +686,8 @@ const HeadingRowView = memo(
     prev.adding === next.adding &&
     prev.addDisabled === next.addDisabled &&
     prev.onRequestRename === next.onRequestRename &&
-    prev.onRequestAddChild === next.onRequestAddChild,
+    prev.onRequestAddChild === next.onRequestAddChild &&
+    prev.ariaRowIndex === next.ariaRowIndex,
 );
 
 const SUBTOTAL_STYLES: Record<0 | 1 | 2, string> = {
@@ -617,9 +703,16 @@ const SUBTOTAL_INDENT: Record<0 | 1 | 2, string> = {
 };
 
 const SubtotalRowView = memo(
-  function SubtotalRowView({ row }: { row: SubtotalRow }) {
+  function SubtotalRowView({
+    row,
+    ariaRowIndex,
+  }: {
+    row: SubtotalRow;
+    ariaRowIndex?: number;
+  }) {
     return (
       <tr
+        aria-rowindex={ariaRowIndex}
         className={cn("border-b border-border/70", SUBTOTAL_STYLES[row.depth])}
       >
         <td
@@ -642,7 +735,8 @@ const SubtotalRowView = memo(
     prev.row.key === next.row.key &&
     prev.row.depth === next.row.depth &&
     prev.row.label === next.row.label &&
-    prev.row.amount === next.row.amount,
+    prev.row.amount === next.row.amount &&
+    prev.ariaRowIndex === next.ariaRowIndex,
 );
 
 /**
@@ -728,6 +822,19 @@ export function WorkItemsTable({
   const [renameDialog, setRenameDialog] =
     useState<RenameGroupDialogState | null>(null);
   const [moveDialogItemId, setMoveDialogItemId] = useState<string | null>(null);
+  const [openMenuItemId, setOpenMenuItemId] = useState<string | null>(null);
+  const [keyboardMenuItemId, setKeyboardMenuItemId] = useState<string | null>(
+    null,
+  );
+  const menuReturnFocusRef = useRef<HTMLElement | null>(null);
+  const createReturnRef = useRef<HTMLElement | null>(null);
+  const createReturnLabelRef = useRef<string | null>(null);
+  const createSubmittedRef = useRef(false);
+  const renameReturnRef = useRef<HTMLElement | null>(null);
+  const renameReturnLabelRef = useRef<string | null>(null);
+  const moveReturnRef = useRef<HTMLElement | null>(null);
+  const moveReturnItemIdRef = useRef<string | null>(null);
+  const moveSubmittedRef = useRef(false);
   const [collapseState, setCollapseState] = useState<CollapseState>({
     signature: "",
     collapsed: new Set<string>(),
@@ -762,6 +869,69 @@ export function WorkItemsTable({
     ) {
       active.blur();
     }
+  }, []);
+
+  const findHeadingActionButton = useCallback((label: string) => {
+    const container = tableRef.current;
+    if (!container) return null;
+    const expected = `Aksi lainnya untuk ${label}`;
+    return (
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (entry) => entry.getAttribute("aria-label") === expected,
+      ) ?? null
+    );
+  }, []);
+
+  const findItemDescriptionInput = useCallback((itemId: string) => {
+    const container = tableRef.current;
+    if (!container) return null;
+    const rowEl = findItemRowElement(container, itemId);
+    return (
+      rowEl?.querySelector<HTMLInputElement>(
+        'input[data-description-input="true"]',
+      ) ?? null
+    );
+  }, []);
+
+  const captureHeadingReturn = useCallback(
+    (label: string) => findHeadingActionButton(label),
+    [findHeadingActionButton],
+  );
+
+  const scheduleRestoreFocus = useCallback((element: HTMLElement | null) => {
+    if (!element) return;
+    requestAnimationFrame(() => {
+      if (document.contains(element)) element.focus();
+    });
+  }, []);
+
+  const handleMenuOpenChange = useCallback(
+    (itemId: string, nextOpen: boolean) => {
+      if (nextOpen) {
+        setOpenMenuItemId(itemId);
+        return;
+      }
+      setOpenMenuItemId((current) => (current === itemId ? null : current));
+      const openedViaKeyboard = keyboardMenuItemId === itemId;
+      setKeyboardMenuItemId((current) => (current === itemId ? null : current));
+      const returnTarget = menuReturnFocusRef.current;
+      if (openedViaKeyboard && returnTarget) {
+        // Tunda pembersihan ref agar `finalFocus` Base UI sempat membaca
+        // target yang sama; pemulihan manual ini menjadi jaminan terakhir.
+        requestAnimationFrame(() => {
+          if (document.contains(returnTarget)) returnTarget.focus();
+          if (menuReturnFocusRef.current === returnTarget) {
+            menuReturnFocusRef.current = null;
+          }
+        });
+      }
+    },
+    [keyboardMenuItemId],
+  );
+
+  const menuFinalFocus = useCallback(() => {
+    const target = menuReturnFocusRef.current;
+    return target && document.contains(target) ? target : null;
   }, []);
 
   const displayRows = useMemo(
@@ -1093,50 +1263,80 @@ export function WorkItemsTable({
   );
 
   const handleOpenCreateGroup = useCallback(() => {
+    const active = document.activeElement;
+    createReturnRef.current =
+      active instanceof HTMLElement ? active : null;
+    createReturnLabelRef.current = null;
+    createSubmittedRef.current = false;
     setCreateDialog({ mode: "group" });
   }, []);
 
-  const handleRequestRenameHeading = useCallback((row: HeadingRow) => {
-    setRenameDialog({
-      label: row.label,
-      level: row.level,
-      target: {
+  const handleRequestRenameHeading = useCallback(
+    (row: HeadingRow) => {
+      renameReturnRef.current = captureHeadingReturn(row.label);
+      renameReturnLabelRef.current = row.label;
+      setRenameDialog({
+        label: row.label,
         level: row.level,
-        groupName: row.context.groupName ?? null,
-        subgroupName: row.context.subgroupName ?? null,
-        itemGroupName: row.context.itemGroupName ?? null,
-      },
-      anchorItemId: row.context.anchorItemId ?? undefined,
-    });
-  }, []);
-
-  const handleRequestAddChildHeading = useCallback((row: HeadingRow) => {
-    if (row.depth === 0) {
-      setCreateDialog({
-        mode: "subgroup",
-        groupName: row.context.groupName ?? row.label,
-        subgroupName: null,
-        parentLabel: row.label,
+        target: {
+          level: row.level,
+          groupName: row.context.groupName ?? null,
+          subgroupName: row.context.subgroupName ?? null,
+          itemGroupName: row.context.itemGroupName ?? null,
+        },
         anchorItemId: row.context.anchorItemId ?? undefined,
-        expandHeadingKey: row.key,
       });
-      return;
-    }
-    if (row.depth === 1) {
-      setCreateDialog({
-        mode: "item_group",
-        groupName: row.context.groupName ?? null,
-        subgroupName: row.context.subgroupName ?? row.label,
-        parentLabel: row.label,
-        anchorItemId: row.context.anchorItemId ?? undefined,
-        expandHeadingKey: row.key,
-      });
-    }
-  }, []);
+    },
+    [captureHeadingReturn],
+  );
 
-  const handleRequestMoveItem = useCallback((itemId: string) => {
-    setMoveDialogItemId(itemId);
-  }, []);
+  const handleRequestAddChildHeading = useCallback(
+    (row: HeadingRow) => {
+      createReturnRef.current = captureHeadingReturn(row.label);
+      createReturnLabelRef.current = row.label;
+      createSubmittedRef.current = false;
+      if (row.depth === 0) {
+        setCreateDialog({
+          mode: "subgroup",
+          groupName: row.context.groupName ?? row.label,
+          subgroupName: null,
+          parentLabel: row.label,
+          anchorItemId: row.context.anchorItemId ?? undefined,
+          expandHeadingKey: row.key,
+        });
+        return;
+      }
+      if (row.depth === 1) {
+        setCreateDialog({
+          mode: "item_group",
+          groupName: row.context.groupName ?? null,
+          subgroupName: row.context.subgroupName ?? row.label,
+          parentLabel: row.label,
+          anchorItemId: row.context.anchorItemId ?? undefined,
+          expandHeadingKey: row.key,
+        });
+      }
+    },
+    [captureHeadingReturn],
+  );
+
+  const handleRequestMoveItem = useCallback(
+    (itemId: string) => {
+      const active = document.activeElement;
+      const activeRow =
+        active instanceof HTMLElement ? active.closest("tr") : null;
+      const activeInRow =
+        activeRow instanceof HTMLTableRowElement &&
+        activeRow.dataset.itemId === itemId;
+      moveReturnRef.current = activeInRow
+        ? (active as HTMLElement)
+        : findItemDescriptionInput(itemId);
+      moveReturnItemIdRef.current = itemId;
+      moveSubmittedRef.current = false;
+      setMoveDialogItemId(itemId);
+    },
+    [findItemDescriptionInput],
+  );
 
   const handleReorderItem = useCallback(
     (id: string, direction: "up" | "down") => {
@@ -1152,13 +1352,96 @@ export function WorkItemsTable({
     [onReorderItem],
   );
 
+  const resolveCreateReturn = useCallback(() => {
+    if (createReturnLabelRef.current) {
+      return findHeadingActionButton(createReturnLabelRef.current);
+    }
+    const captured = createReturnRef.current;
+    return captured && document.contains(captured) ? captured : null;
+  }, [findHeadingActionButton]);
+
+  const createFinalFocus = useCallback(() => {
+    // Sukses: jangan rebut fokus dari auto-focus item baru.
+    if (createSubmittedRef.current) return false;
+    return resolveCreateReturn() ?? true;
+  }, [resolveCreateReturn]);
+
   const handleCreateDialogOpenChange = useCallback(
     (open: boolean) => {
       if (open) return;
+      const submitted = createSubmittedRef.current;
+      createSubmittedRef.current = false;
       setCreateDialog(null);
       onCreateGroupDialogClosed?.();
+      if (!submitted) {
+        scheduleRestoreFocus(resolveCreateReturn());
+      }
     },
-    [onCreateGroupDialogClosed],
+    [onCreateGroupDialogClosed, resolveCreateReturn, scheduleRestoreFocus],
+  );
+
+  const resolveRenameReturn = useCallback(() => {
+    const captured = renameReturnRef.current;
+    if (captured && document.contains(captured)) return captured;
+    if (renameReturnLabelRef.current) {
+      return findHeadingActionButton(renameReturnLabelRef.current);
+    }
+    return null;
+  }, [findHeadingActionButton]);
+
+  const renameFinalFocus = useCallback(() => {
+    return resolveRenameReturn() ?? true;
+  }, [resolveRenameReturn]);
+
+  const handleRenameDialogOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) return;
+      setRenameDialog(null);
+      scheduleRestoreFocus(resolveRenameReturn());
+    },
+    [resolveRenameReturn, scheduleRestoreFocus],
+  );
+
+  const resolveMoveCancelReturn = useCallback(() => {
+    const itemId = moveReturnItemIdRef.current;
+    if (itemId) {
+      const description = findItemDescriptionInput(itemId);
+      if (description) return description;
+    }
+    const captured = moveReturnRef.current;
+    return captured && document.contains(captured) ? captured : null;
+  }, [findItemDescriptionInput]);
+
+  const moveFinalFocus = useCallback(() => {
+    if (moveSubmittedRef.current) {
+      const itemId = moveReturnItemIdRef.current;
+      const description = itemId ? findItemDescriptionInput(itemId) : null;
+      return description ?? true;
+    }
+    return resolveMoveCancelReturn() ?? true;
+  }, [findItemDescriptionInput, resolveMoveCancelReturn]);
+
+  const handleMoveDialogOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) return;
+      const submitted = moveSubmittedRef.current;
+      const itemId = moveReturnItemIdRef.current;
+      moveSubmittedRef.current = false;
+      setMoveDialogItemId(null);
+      if (submitted && itemId) {
+        focusRowControlWithRetry(
+          itemId,
+          (rowEl) =>
+            rowEl.querySelector<HTMLInputElement>(
+              'input[data-description-input="true"]',
+            ),
+          { preventScroll: true, maxFrames: 10 },
+        );
+      } else {
+        scheduleRestoreFocus(resolveMoveCancelReturn());
+      }
+    },
+    [focusRowControlWithRetry, resolveMoveCancelReturn, scheduleRestoreFocus],
   );
 
   async function submitCreateGroup(
@@ -1186,6 +1469,7 @@ export function WorkItemsTable({
       }
       expandGroupIds(idsToExpand);
     }
+    createSubmittedRef.current = true;
     await onCreateGroup(input);
   }
 
@@ -1201,6 +1485,7 @@ export function WorkItemsTable({
   async function submitMoveItem(targetPath: HierarchyContext) {
     if (!moveDialogItemId || !onMoveItemToGroup) return;
     if (queryRef.current) setQuery("");
+    moveSubmittedRef.current = true;
     await onMoveItemToGroup(moveDialogItemId, targetPath);
   }
 
@@ -1215,10 +1500,9 @@ export function WorkItemsTable({
    */
   const handleTableKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.altKey || event.ctrlKey || event.metaKey) return;
-
       const target = event.target;
       if (!(target instanceof HTMLElement)) return;
+      if (target.closest("[role='dialog']")) return;
 
       const unitTrigger = target.closest<HTMLElement>("[data-unit-trigger='true']");
       if (unitTrigger?.dataset.unitOpen === "true") return;
@@ -1228,9 +1512,58 @@ export function WorkItemsTable({
       if (!isInput && !isUnitTrigger) return;
 
       const row = target.closest("tr");
+      if (!row) return;
+      const itemId = row.dataset.itemId;
+      if (!itemId) return;
+
+      // Buka menu aksi baris lewat keyboard; tombol ⋯ tetap di luar alur
+      // Tab (tabIndex -1) agar Tab antar sel tidak terputus.
+      if (
+        (event.shiftKey && event.key === "F10") ||
+        event.key === "ContextMenu"
+      ) {
+        event.preventDefault();
+        menuReturnFocusRef.current = target;
+        setKeyboardMenuItemId(itemId);
+        setOpenMenuItemId(itemId);
+        return;
+      }
+
+      // Pintasan Alt ditangani sebelum pengabaian Alt di bawah.
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        if (event.key === "ArrowUp") {
+          if (reorderBounds.get(itemId)?.canMoveUp) {
+            event.preventDefault();
+            handleReorderItem(itemId, "up");
+          }
+          return;
+        }
+        if (event.key === "ArrowDown") {
+          if (reorderBounds.get(itemId)?.canMoveDown) {
+            event.preventDefault();
+            handleReorderItem(itemId, "down");
+          }
+          return;
+        }
+        if (event.key.toLowerCase() === "m") {
+          if (onMoveItemToGroup && groupMeta.size > 0) {
+            event.preventDefault();
+            handleRequestMoveItem(itemId);
+          }
+          return;
+        }
+        if (event.key === "Delete" || event.key === "Backspace") {
+          event.preventDefault();
+          onRemoveItem(itemId);
+          return;
+        }
+        return;
+      }
+
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+
       const cell = target.closest("td");
-      if (!row || !cell) return;
-      if (row.closest("[role='dialog']")) return;
+      if (!cell) return;
 
       const body = row.parentElement;
       if (!(body instanceof HTMLTableSectionElement)) return;
@@ -1312,15 +1645,25 @@ export function WorkItemsTable({
         }
       }
     },
-    [focusRowControlWithRetry],
+    [
+      focusRowControlWithRetry,
+      groupMeta,
+      handleReorderItem,
+      handleRequestMoveItem,
+      onMoveItemToGroup,
+      onRemoveItem,
+      reorderBounds,
+    ],
   );
 
-  const renderDisplayRow = (row: DisplayRow) => {
+  const renderDisplayRow = (row: DisplayRow, rowIndex: number) => {
+    const ariaRowIndex = rowIndex + 2;
     if (row.kind === "heading") {
       return (
         <HeadingRowView
           key={row.key}
           row={row}
+          ariaRowIndex={ariaRowIndex}
           meta={row.depth === 0 ? groupMeta.get(row.key) : undefined}
           collapsed={collapsedKeys.has(row.key)}
           canToggle={!isSearching}
@@ -1339,7 +1682,13 @@ export function WorkItemsTable({
     }
 
     if (row.kind === "subtotal") {
-      return <SubtotalRowView key={row.key} row={row} />;
+      return (
+        <SubtotalRowView
+          key={row.key}
+          row={row}
+          ariaRowIndex={ariaRowIndex}
+        />
+      );
     }
 
     const bounds = reorderBounds.get(row.item.id);
@@ -1348,6 +1697,13 @@ export function WorkItemsTable({
       <ItemRowView
         key={row.key}
         row={row}
+        ariaRowIndex={ariaRowIndex}
+        isMenuOpen={openMenuItemId === row.item.id}
+        onMenuOpenChange={handleMenuOpenChange}
+        menuFinalFocus={menuFinalFocus}
+        menuAutoFocusFirstItem={
+          openMenuItemId === row.item.id && keyboardMenuItemId === row.item.id
+        }
         canMoveUp={bounds?.canMoveUp ?? false}
         canMoveDown={bounds?.canMoveDown ?? false}
         onChangeItem={onChangeItem}
@@ -1455,12 +1811,19 @@ export function WorkItemsTable({
       </div>
 
       <div ref={tableRef} className="relative max-h-[70dvh] overflow-auto">
-        <table className="w-full min-w-[880px] border-collapse text-sm">
+        <table
+          className="w-full min-w-[880px] border-collapse text-sm"
+          aria-colcount={7}
+          aria-rowcount={rows.length + 1}
+        >
           <caption className="sr-only">
-            Daftar pekerjaan RAB beserta kelompok dan subtotal
+            Daftar pekerjaan RAB beserta kelompok dan subtotal. Pintasan
+            keyboard baris: Alt+Panah Atas atau Alt+Panah Bawah untuk
+            memindah baris, Alt+M untuk pindah kelompok, Alt+Hapus untuk
+            menghapus baris, Shift+F10 untuk membuka menu aksi baris.
           </caption>
           <thead>
-            <tr className="border-b border-border bg-background/60">
+            <tr aria-rowindex={1} className="border-b border-border bg-background/60">
               <th scope="col" className={cn("w-12 px-3 py-2.5 text-left text-xs font-medium text-muted-foreground", STICKY_HEAD_CELL)}>
                 No.
               </th>
@@ -1520,7 +1883,7 @@ export function WorkItemsTable({
                 ) : null}
                 {virtualItems.map((virtualRow) => {
                   const row = rows[virtualRow.index];
-                  return row ? renderDisplayRow(row) : null;
+                  return row ? renderDisplayRow(row, virtualRow.index) : null;
                 })}
                 {bottomSpacerHeight > 0 ? (
                   <tr aria-hidden="true" data-virtual-spacer="bottom">
@@ -1533,7 +1896,7 @@ export function WorkItemsTable({
                 ) : null}
               </>
             ) : (
-              rows.map(renderDisplayRow)
+              rows.map((row, index) => renderDisplayRow(row, index))
             )}
           </tbody>
           <tfoot>
@@ -1590,16 +1953,16 @@ export function WorkItemsTable({
           state={createDialog}
           onOpenChange={handleCreateDialogOpenChange}
           onSubmit={(input) => submitCreateGroup(input, createDialog)}
+          finalFocus={createFinalFocus}
         />
       ) : null}
 
       {renameDialog ? (
         <RenameGroupDialog
           state={renameDialog}
-          onOpenChange={(open) => {
-            if (!open) setRenameDialog(null);
-          }}
+          onOpenChange={handleRenameDialogOpenChange}
           onSubmit={submitRenameGroup}
+          finalFocus={renameFinalFocus}
         />
       ) : null}
 
@@ -1607,10 +1970,9 @@ export function WorkItemsTable({
         <MoveItemToGroupDialog
           item={moveDialogItem}
           options={moveTargetOptions}
-          onOpenChange={(open) => {
-            if (!open) setMoveDialogItemId(null);
-          }}
+          onOpenChange={handleMoveDialogOpenChange}
           onSubmit={submitMoveItem}
+          finalFocus={moveFinalFocus}
         />
       ) : null}
     </>
