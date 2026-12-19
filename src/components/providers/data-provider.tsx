@@ -19,6 +19,7 @@ import {
   planMoveItemToGroup,
   planRenameGroup,
   planReorderItem,
+  sortWorkItems,
   type CreateGroupInput,
   type HierarchyContext,
   type RenameGroupTarget,
@@ -1250,23 +1251,44 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
       const queue = getQueue();
       const existing = workspaceRef.current.items[documentId] ?? [];
+      // Placement dari editor dapat membawa penanda rank (blok tujuan
+      // tanpa sortOrder finite pada dokumen campuran); penanda itu hanya
+      // untuk provider dan tidak boleh ikut tersimpan sebagai field item.
+      const { needsSortReindex, ...presetFields } = (preset ?? {}) as WorkItemPreset & {
+        needsSortReindex?: boolean;
+      };
       const legacyDocument =
         existing.length > 0 &&
-        existing.every((item) => typeof item.sortOrder !== "number");
+        existing.every(
+          (item) =>
+            !(
+              typeof item.sortOrder === "number" &&
+              Number.isFinite(item.sortOrder)
+            ),
+        );
       const requestedSort =
         typeof preset?.sortOrder === "number" && Number.isFinite(preset.sortOrder)
           ? Math.trunc(preset.sortOrder)
           : null;
 
-      let nextPreset: WorkItemPreset = preset ?? {};
+      let nextPreset: WorkItemPreset = presetFields;
 
-      // Dokumen legacy tidak memiliki sort_order. Saat menyisipkan item baru,
-      // inisialisasi nomor urut secara berurutan untuk item lama + baru agar
-      // posisi sisip (termasuk di tengah blok heading) tersimpan konsisten.
-      if (legacyDocument && requestedSort !== null) {
+      // Dokumen legacy tidak memiliki sort_order finite (null/undefined/
+      // NaN semua). Saat menyisipkan item baru, inisialisasi nomor urut
+      // secara berurutan untuk item lama + baru agar posisi sisip
+      // (termasuk di tengah blok heading) tersimpan konsisten. Hal yang
+      // sama berlaku untuk sisipan rank pada dokumen campuran: blok
+      // tujuan tidak punya sortOrder finite sehingga tidak ada nilai
+      // numerik yang bisa menempatkan item baru di dalam blok itu
+      // sebelum penomoran ulang 1..n menurut urutan tampil saat ini.
+      if (
+        requestedSort !== null &&
+        existing.length > 0 &&
+        (legacyDocument || needsSortReindex === true)
+      ) {
         const targetRank = Math.min(Math.max(requestedSort, 1), existing.length + 1);
         const updates = new Map<string, number>();
-        existing.forEach((item, index) => {
+        sortWorkItems(existing).forEach((item, index) => {
           const position = index + 1;
           const sortOrder = position < targetRank ? position : position + 1;
           updates.set(item.id, sortOrder);

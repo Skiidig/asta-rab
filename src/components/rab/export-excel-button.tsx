@@ -8,7 +8,6 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { useData } from "@/components/providers/data-provider";
 import { Button } from "@/components/ui/button";
 import { toErrorMessage } from "@/lib/errors";
-import { downloadRabExcel, rabExcelFileName } from "@/lib/rab-excel";
 
 /**
  * Tombol "Ekspor Excel" untuk dokumen RAB yang sedang dibuka.
@@ -56,6 +55,9 @@ export function ExportExcelButton({
         return;
       }
 
+      const { downloadRabExcel, rabExcelFileName } = await import(
+        "@/lib/rab-excel"
+      );
       const fileName = rabExcelFileName(detail);
       await downloadRabExcel(detail, companyProfile);
       toast.success("Excel berhasil dibuat", { description: fileName });

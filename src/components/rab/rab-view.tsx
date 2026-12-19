@@ -1,10 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { FilePlus2, FileSearch, FileUp, Plus, SearchX } from "lucide-react";
 
 import { useData } from "@/components/providers/data-provider";
-import { ImportExcelDialog } from "@/components/rab/import-excel-dialog";
 import { RabDocumentDialog } from "@/components/rab/rab-document-dialog";
 import { RabTable } from "@/components/rab/rab-table";
 import { DataError } from "@/components/shared/data-error";
@@ -14,6 +14,16 @@ import { PageHeader } from "@/components/shared/page-header";
 import { SearchInput } from "@/components/shared/search-input";
 import { Button } from "@/components/ui/button";
 import { formatIDRMoney } from "@/lib/format";
+
+// Dialog impor hanya dimuat saat pertama dibuka (render bersyarat di bawah
+// memastikan chunk-nya tidak diambil pada pemuatan awal rute).
+const ImportExcelDialog = dynamic(
+  () =>
+    import("@/components/rab/import-excel-dialog").then(
+      (mod) => mod.ImportExcelDialog,
+    ),
+  { ssr: false },
+);
 
 export function RabView() {
   const { documents, status, error, refresh } = useData();

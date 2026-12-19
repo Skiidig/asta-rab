@@ -224,6 +224,13 @@ export interface NewItemPlacement {
   subgroupName?: string | null;
   itemGroupName?: string | null;
   sortOrder?: number | null;
+  /**
+   * `true` saat `sortOrder` adalah rank sisip 1-based (bukan nilai urut
+   * dokumen): blok tujuan tidak memiliki `sortOrder` finite, sehingga
+   * DataProvider harus menomori ulang dokumen 1..n di sekitar rank itu.
+   * Hanya diset saat benar; tidak disimpan ke database.
+   */
+  needsSortReindex?: boolean;
 }
 
 function matchesContext(item: RabWorkItem, context: HierarchyContext): boolean {
@@ -407,22 +414,34 @@ export function buildAddItemPlacement(
       .map(finiteSortOrder)
       .filter((value): value is number => value !== null);
 
-    // Dokumen legacy (semua sortOrder null): bila blok sudah di ujung
-    // dokumen, item baru cukup mendapat null (tetap tampil paling akhir);
-    // bila sisip di tengah, kembalikan rank 1-based agar DataProvider dapat
-    // menginisialisasi nomor urut berurutan untuk item lama + baru.
-    const sortOrder =
-      allSorts.length === 0
-        ? ordered.length === 0 || end === ordered.length - 1
-          ? null
-          : end + 2
-        : nextNumericSort(blockSorts);
+    // Blok tanpa sortOrder finite: kembalikan rank 1-based setelah blok
+    // agar DataProvider menomori ulang 1..n di sekitar rank itu. Pada
+    // dokumen legacy penuh (allSorts kosong) rank hanya diperlukan di
+    // tengah dokumen; di ujung dokumen `null` sudah menempatkan item baru
+    // paling akhir. Pada dokumen campuran (blok legacy, item lain
+    // numerik) rank selalu diperlukan — termasuk di ujung — karena nilai
+    // numerik global max+1 akan terurut sebelum item legacy (MAX) dan
+    // jatuh di luar blok tujuan.
+    let sortOrder: number | null;
+    let needsSortReindex = false;
+    if (blockSorts.length === 0) {
+      if (allSorts.length === 0) {
+        sortOrder = end === ordered.length - 1 ? null : end + 2;
+        needsSortReindex = sortOrder !== null;
+      } else {
+        sortOrder = end + 2;
+        needsSortReindex = true;
+      }
+    } else {
+      sortOrder = nextNumericSort(blockSorts);
+    }
 
     return {
       groupName: targetGroup,
       subgroupName: targetSubgroup,
       itemGroupName: targetItemGroup,
       sortOrder,
+      ...(needsSortReindex ? { needsSortReindex: true as const } : {}),
     };
   }
 
@@ -442,21 +461,28 @@ export function buildAddItemPlacement(
     .filter((value): value is number => value !== null);
 
   let sortOrder: number | null;
-  if (allSorts.length === 0) {
-    if (ordered.length === 0) {
-      sortOrder = null;
+  let needsSortReindex = false;
+  if (scopeSorts.length === 0 && scope.length > 0) {
+    // Cakupan tanpa sortOrder finite: sama seperti blok anchored di atas,
+    // kembalikan rank 1-based setelah item terakhir cakupan. Dokumen
+    // legacy penuh memakai null di ujung dokumen; dokumen campuran selalu
+    // memakai rank agar DataProvider menomori ulang 1..n dan item baru
+    // tidak melompat ke luar cakupan.
+    const lastScopeItem = scope[scope.length - 1];
+    const lastIndex = lastScopeItem
+      ? ordered.lastIndexOf(lastScopeItem)
+      : ordered.length - 1;
+    if (allSorts.length === 0) {
+      sortOrder = lastIndex === ordered.length - 1 ? null : lastIndex + 2;
+      needsSortReindex = sortOrder !== null;
     } else {
-      // Dokumen legacy (semua sortOrder null): bila sisipan di ujung dokumen,
-      // null sudah cukup; bila di tengah, kembalikan rank 1-based setelah item
-      // terakhir cakupan agar DataProvider menginisialisasi nomor urut
-      // berurutan untuk item lama + baru.
-      const lastScopeItem = scope[scope.length - 1];
-      const lastIndex = lastScopeItem
-        ? ordered.lastIndexOf(lastScopeItem)
-        : ordered.length - 1;
-      sortOrder =
-        lastIndex === ordered.length - 1 ? null : lastIndex + 2;
+      sortOrder = lastIndex + 2;
+      needsSortReindex = true;
     }
+  } else if (allSorts.length === 0) {
+    // Dokumen kosong, atau cakupan kosong pada dokumen legacy: tidak ada
+    // item yang perlu dinomori ulang.
+    sortOrder = null;
   } else {
     sortOrder = nextNumericSort(scopeSorts);
   }
@@ -466,6 +492,7 @@ export function buildAddItemPlacement(
     subgroupName: inherited?.subgroupName ?? null,
     itemGroupName: inherited?.itemGroupName ?? null,
     sortOrder,
+    ...(needsSortReindex ? { needsSortReindex: true as const } : {}),
   };
 }
 
