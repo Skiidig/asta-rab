@@ -1,6 +1,6 @@
 # RAB Mini
 
-Web app for drafting, comparing, and exporting Indonesian construction cost estimates (*Rencana Anggaran Biaya* / RAB) with AHSP unit price analysis. Built with Next.js and Supabase.
+RAB Mini (`asta-rab`) is a web app for drafting, comparing, and exporting Indonesian construction cost estimates (*Rencana Anggaran Biaya* / RAB) with AHSP unit price analysis. Built with Next.js and Supabase.
 
 Live app: [asta-rab.vercel.app](https://asta-rab.vercel.app)
 
@@ -8,13 +8,13 @@ Live app: [asta-rab.vercel.app](https://asta-rab.vercel.app)
 
 ## Features
 
-- **Projects & revisions:** Track projects by client, location, start date, and status. Create, duplicate, or compare multiple RAB revisions at the group level with PDF/Excel diff exports.
-- **Hierarchical RAB editor:** Supports flat lists and 3-level work breakdowns (`Group > Subgroup > Item Group`) with group CRUD, item reordering, keyboard row shortcuts (`Alt+Up/Down`, `Alt+M`, `Alt+Delete`, `Shift+F10`), collapsible sections, search, and row virtualization for large documents.
-- **Autosave queue:** Inline edits apply optimistically with a 500 ms per-row debounce, serialized through an in-memory queue (`src/lib/save-queue.ts`) with idempotent retries and flush on tab hide.
-- **Excel import & export (`exceljs`):** Parses `.xlsx` files with Indonesian/English header detection, separate locale parsing for Volume vs. Price columns, DB-length validation, and partial-import guards. Exports workbooks with a `Rekapitulasi` summary sheet linked via cross-sheet formulas to the `RAB` detail sheet.
+- **Projects & revisions:** Projects by client, location, start date, and status; create, duplicate, and compare RAB revisions at group level, with PDF/Excel diff exports.
+- **Hierarchical RAB editor:** Flat lists or 3-level breakdowns (`Group > Subgroup > Item Group`), with group CRUD, reordering, keyboard shortcuts (`Alt+Up/Down`, `Alt+M`, `Alt+Delete`, `Shift+F10`), collapsible sections, search, and virtualized rows for large documents.
+- **Autosave queue:** Optimistic inline edits with a 500 ms per-row debounce, serialized through an in-memory queue (`src/lib/save-queue.ts`) with idempotent retries and flush on tab hide.
+- **Excel import & export (`exceljs`):** `.xlsx` import with Indonesian/English header detection, separate locale parsing for Volume vs. Price, DB-length validation, and partial-import guards. Exports link a `Rekapitulasi` summary sheet to the `RAB` detail sheet with cross-sheet formulas.
 - **PDF export (`jsPDF` + `jspdf-autotable`):** Dynamically loaded client-side A4 export with group recapitulation, page-break guards, optional company letterhead, and signature block.
-- **Price catalog & AHSP:** Maintain reusable materials, labor, and equipment rates. AHSP unit prices use BigInt integer math (micro-unit coefficients, cent-scaled prices) to prevent floating-point drift, and copied items are saved as snapshots so later catalog edits never change past RABs.
-- **Themes & layout:** Light, dark, and system themes stored in `localStorage`, with responsive desktop sidebar and mobile drawer layouts.
+- **Price catalog & AHSP:** Reusable materials, labor, and equipment rates. AHSP prices use BigInt integer math (micro-unit coefficients, cent-scaled prices) to avoid floating-point drift; copied items save as snapshots, so later catalog edits never change past RABs.
+- **Themes & layout:** Light, dark, and system themes in `localStorage`; responsive sidebar on desktop, drawer on mobile.
 
 ## Screenshots
 
@@ -45,9 +45,9 @@ Live app: [asta-rab.vercel.app](https://asta-rab.vercel.app)
 
 ## Architecture notes
 
-- **Row Level Security:** UI auth gates only handle navigation. All 6 tables (`projects`, `rab_documents`, `rab_items`, `price_catalog`, `ahsp_analyses`, `ahsp_components`) enforce RLS for `authenticated` users, with child tables verifying parent ownership via `EXISTS`. Anonymous table privileges are revoked.
-- **Workspace loading:** `DataProvider` is scoped to authenticated app routes. Document totals are aggregated via the `rab_document_summaries` SQL view (`security_invoker = true`), while line items are lazy-loaded per document and updated incrementally on edits.
-- **Shared calculations:** UI totals, Excel exports, and PDF exports all pull from `src/lib/rab-calc.ts` and `src/lib/rab-hierarchy.ts`. Heavy export adapters and dialogs are loaded dynamically on demand.
+- **Row Level Security:** UI auth gates handle navigation only. All 6 tables (`projects`, `rab_documents`, `rab_items`, `price_catalog`, `ahsp_analyses`, `ahsp_components`) enforce RLS for `authenticated` users; child tables verify parent ownership via `EXISTS`, and anonymous privileges are revoked.
+- **Workspace loading:** `DataProvider` scoped to authenticated app routes. Totals come from the `rab_document_summaries` SQL view (`security_invoker = true`); line items lazy-load per document and update incrementally on edits.
+- **Shared calculations:** UI, Excel, and PDF totals all use `src/lib/rab-calc.ts` and `src/lib/rab-hierarchy.ts`. Heavy export adapters and dialogs load dynamically on demand.
 
 ## Local setup
 
