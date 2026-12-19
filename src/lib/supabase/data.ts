@@ -69,9 +69,15 @@ export interface RabItemRow {
 export function normalizeDate(value: string | null | undefined) {
   const trimmed = (value ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
-  return Number.isFinite(new Date(`${trimmed}T00:00:00Z`).getTime())
-    ? trimmed
-    : null;
+  const parsed = new Date(`${trimmed}T00:00:00Z`);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  // `Date` rolls impossible calendar dates over (Feb 30 -> Mar 2), so the
+  // parsed components must round-trip exactly or the date is not real.
+  const isRealCalendarDate =
+    parsed.getUTCFullYear() === Number(trimmed.slice(0, 4)) &&
+    parsed.getUTCMonth() + 1 === Number(trimmed.slice(5, 7)) &&
+    parsed.getUTCDate() === Number(trimmed.slice(8, 10));
+  return isRealCalendarDate ? trimmed : null;
 }
 
 /** Stable, human-friendly number derived from the row id and creation year. */
