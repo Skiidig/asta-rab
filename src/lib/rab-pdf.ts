@@ -16,10 +16,17 @@ import {
   companyProfile,
   type CompanyProfile,
 } from "./profile";
-import { calculateItemAmount, calculateRabTotal, sanitizeNumber } from "./rab-calc";
+import {
+  calculateItemAmount,
+  calculateRabTotal,
+  calculateRabTotals,
+  DEFAULT_PPN_RATE,
+  normalizePercent,
+  sanitizeNumber,
+} from "./rab-calc";
 import { buildDisplayRows, hierarchyIndent, summarizeGroups } from "./rab-hierarchy";
 import { formatVolumeForDisplay } from "./volume-format";
-import { formatDate } from "./format";
+import { formatDate, formatPercentLabel } from "./format";
 import { slugifyFileName } from "./supabase/shared";
 import type { CellDef } from "jspdf-autotable";
 import type { RabDocumentDetail } from "../types";
@@ -103,7 +110,13 @@ function clampText(value: string, limit: number) {
 /* -------------------------------------------------------------------------- */
 
 export interface RabPdfRow {
-  kind: "heading" | "item" | "subtotal" | "grand_total";
+  kind:
+    | "heading"
+    | "item"
+    | "subtotal"
+    | "subtotal_total"
+    | "ppn"
+    | "grand_total";
   /** 0 = GROUP, 1 = SUBGROUP, 2 = ITEM GROUP (heading & subtotal). */
   level?: 0 | 1 | 2;
   /** Nomor urut pekerjaan — hanya untuk baris item. */
@@ -141,6 +154,12 @@ export interface RabPdfData {
   groupTotals: { label: string; amount: number }[];
   /** Rekap per kelompok utama untuk blok Rekapitulasi per Kelompok. */
   recap: RabPdfRecap;
+  /** Field PPN hanya disertakan saat PPN aktif (agar output disabled identik). */
+  subtotal?: number;
+  ppnEnabled?: boolean;
+  ppnRate?: number;
+  ppnAmount?: number;
+  grandTotal?: number;
 }
 
 /**
@@ -214,6 +233,51 @@ export function buildRabPdfData(detail: RabDocumentDetail): RabPdfData {
     });
   }
 
+  const itemCount = displayRows.filter((row) => row.kind === "item").length;
+  const recap = buildRabPdfRecapData(detail);
+
+  if (detail.ppnEnabled === true) {
+    const ppnRate = normalizePercent(
+      detail.ppnRate ?? DEFAULT_PPN_RATE,
+      DEFAULT_PPN_RATE,
+    );
+    const totals = calculateRabTotals(detail.items, {
+      ppnEnabled: true,
+      ppnRate,
+    });
+    rows.push({
+      kind: "subtotal_total",
+      text: "SUBTOTAL",
+      amount: totals.subtotal,
+      indent: 0,
+    });
+    rows.push({
+      kind: "ppn",
+      text: `PPN (${formatPercentLabel(ppnRate)})`,
+      amount: totals.ppnAmount,
+      indent: 0,
+    });
+    rows.push({
+      kind: "grand_total",
+      text: "GRAND TOTAL",
+      amount: totals.grandTotal,
+      indent: 0,
+    });
+
+    return {
+      rows,
+      itemCount,
+      total: totals.grandTotal,
+      groupTotals,
+      recap,
+      subtotal: totals.subtotal,
+      ppnEnabled: true,
+      ppnRate,
+      ppnAmount: totals.ppnAmount,
+      grandTotal: totals.grandTotal,
+    };
+  }
+
   const total = calculateRabTotal(detail.items);
   rows.push({
     kind: "grand_total",
@@ -224,10 +288,10 @@ export function buildRabPdfData(detail: RabDocumentDetail): RabPdfData {
 
   return {
     rows,
-    itemCount: displayRows.filter((row) => row.kind === "item").length,
+    itemCount,
     total,
     groupTotals,
-    recap: buildRabPdfRecapData(detail),
+    recap,
   };
 }
 
@@ -490,6 +554,10 @@ function drawFooter(
   });
 }
 
+function recapBoxHeight(data: RabPdfData): number {
+  return data.ppnEnabled === true ? 120 : 58;
+}
+
 /** Kotak rekapitulasi total. */
 function drawRecap(
   doc: PdfDocument,
@@ -497,7 +565,7 @@ function drawRecap(
   startY: number,
 ): number {
   const boxWidth = 260;
-  const boxHeight = 58;
+  const boxHeight = recapBoxHeight(data);
   const x = PAGE_WIDTH - MARGIN.right - boxWidth;
   const y = startY;
 
@@ -518,6 +586,47 @@ function drawRecap(
   doc.setDrawColor(LINE.r, LINE.g, LINE.b);
   doc.setLineWidth(0.5);
   doc.rect(x, y + 22, boxWidth, boxHeight - 22, "S");
+
+  if (data.ppnEnabled === true) {
+    const subtotal = data.subtotal ?? 0;
+    const ppnAmount = data.ppnAmount ?? 0;
+    const grandTotal = data.grandTotal ?? data.total;
+    const ppnRate = data.ppnRate ?? 0;
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.5);
+    doc.setTextColor(INK.r, INK.g, INK.b);
+    doc.text("Subtotal", x + 10, y + 38);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    doc.text(`Rp ${formatRupiah(subtotal)}`, x + boxWidth - 10, y + 49, {
+      align: "right",
+    });
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.5);
+    doc.text(`PPN (${formatPercentLabel(ppnRate)})`, x + 10, y + 62);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    doc.text(`Rp ${formatRupiah(ppnAmount)}`, x + boxWidth - 10, y + 73, {
+      align: "right",
+    });
+
+    doc.setDrawColor(LINE.r, LINE.g, LINE.b);
+    doc.setLineWidth(0.5);
+    doc.line(x + 10, y + 80, x + boxWidth - 10, y + 80);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(INK.r, INK.g, INK.b);
+    doc.text("GRAND TOTAL", x + 10, y + 94);
+    doc.setFontSize(12.5);
+    doc.text(`Rp ${formatRupiah(grandTotal)}`, x + boxWidth - 10, y + 106, {
+      align: "right",
+    });
+
+    return y + boxHeight;
+  }
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(9);
@@ -597,7 +706,11 @@ function drawGroupRecapTable(
     body,
     foot: [
       [
-        { content: "GRAND TOTAL", colSpan: 3, styles: { halign: "right" } },
+        {
+          content: data.ppnEnabled === true ? "SUBTOTAL" : "GRAND TOTAL",
+          colSpan: 3,
+          styles: { halign: "right" },
+        },
         { content: formatRupiah(total), styles: { halign: "right" } },
         {
           content: total > 0 ? "100%" : "0%",
@@ -760,6 +873,20 @@ const GRAND_TOTAL_STYLES: CellDef["styles"] = {
   textColor: [255, 255, 255],
 };
 
+const SUMMARY_SUBTOTAL_STYLES: CellDef["styles"] = {
+  fontStyle: "bold",
+  fontSize: 9,
+  fillColor: [222, 231, 243],
+  textColor: [23, 23, 23],
+};
+
+const PPN_STYLES: CellDef["styles"] = {
+  fontStyle: "normal",
+  fontSize: 8.8,
+  fillColor: [232, 238, 247],
+  textColor: [23, 23, 23],
+};
+
 /** Ubah baris PDF menjadi sel autoTable (heading & subtotal memakai colSpan). */
 export function buildPdfBodyRows(rows: RabPdfRow[]): CellDef[][] {
   return rows.map((row) => {
@@ -785,6 +912,34 @@ export function buildPdfBodyRows(rows: RabPdfRow[]): CellDef[][] {
         {
           content: formatRupiah(row.amount ?? 0),
           styles: { ...SUBTOTAL_STYLES[level], halign: "right" },
+        },
+      ];
+    }
+
+    if (row.kind === "subtotal_total") {
+      return [
+        {
+          content: row.text,
+          colSpan: 5,
+          styles: { ...SUMMARY_SUBTOTAL_STYLES, halign: "right" },
+        },
+        {
+          content: formatRupiah(row.amount ?? 0),
+          styles: { ...SUMMARY_SUBTOTAL_STYLES, halign: "right" },
+        },
+      ];
+    }
+
+    if (row.kind === "ppn") {
+      return [
+        {
+          content: row.text,
+          colSpan: 5,
+          styles: { ...PPN_STYLES, halign: "right" },
+        },
+        {
+          content: formatRupiah(row.amount ?? 0),
+          styles: { ...PPN_STYLES, halign: "right" },
         },
       ];
     }
@@ -868,6 +1023,15 @@ export function estimatePdfRowHeight(doc: PdfDocument, row: RabPdfRow): number {
     return 17 + (lines - 1) * fontSize * 1.15;
   }
 
+  if (row.kind === "subtotal_total" || row.kind === "ppn") {
+    const fontSize = row.kind === "subtotal_total" ? 9 : 8.8;
+    const lines = Math.max(
+      measureLineCount(doc, row.text, SUBTOTAL_SPAN_WIDTH - 10),
+      measureLineCount(doc, formatRupiah(row.amount ?? 0), COLUMN_WIDTHS.amount - 10),
+    );
+    return 17 + (lines - 1) * fontSize * 1.15;
+  }
+
   if (row.kind === "grand_total") {
     const lines = Math.max(
       measureLineCount(doc, row.text, SUBTOTAL_SPAN_WIDTH - 10),
@@ -927,8 +1091,11 @@ export function paginatePdfRows(
 ): RabPdfRow[][] {
   const pageBottom = PAGE_HEIGHT - MARGIN.bottom;
 
-  // Blok: satu baris, atau satu item yang langsung diikuti subtotal beruntun.
+  // Blok: satu baris, satu item yang langsung diikuti subtotal beruntun,
+  // atau blok ringkasan akhir (SUBTOTAL/PPN/GRAND TOTAL) yang tidak dipisah.
   const blocks: { rows: RabPdfRow[]; height: number; kind: RabPdfRow["kind"] }[] = [];
+  const isSummaryKind = (kind: RabPdfRow["kind"]) =>
+    kind === "subtotal_total" || kind === "ppn" || kind === "grand_total";
 
   for (let index = 0; index < rows.length; index += 1) {
     const rowsInBlock = [rows[index]];
@@ -936,6 +1103,11 @@ export function paginatePdfRows(
 
     if (rows[index].kind === "item") {
       while (last + 1 < rows.length && rows[last + 1].kind === "subtotal") {
+        last += 1;
+        rowsInBlock.push(rows[last]);
+      }
+    } else if (isSummaryKind(rows[index].kind)) {
+      while (last + 1 < rows.length && isSummaryKind(rows[last + 1].kind)) {
         last += 1;
         rowsInBlock.push(rows[last]);
       }
@@ -1115,7 +1287,7 @@ export async function buildRabPdf(
   let y = tableEndY + 20;
 
   // Rekapitulasi tidak boleh terpisah dari totalnya.
-  if (y + 58 + 16 > PAGE_HEIGHT - MARGIN.bottom) {
+  if (y + recapBoxHeight(data) + 16 > PAGE_HEIGHT - MARGIN.bottom) {
     doc.addPage();
     y = CONTINUATION_TOP;
   }

@@ -8,8 +8,15 @@ import type {
   Worksheet,
 } from "exceljs";
 
-import { calculateItemAmount, calculateRabTotal, sanitizeNumber } from "./rab-calc";
-import { formatDate } from "./format";
+import {
+  calculateItemAmount,
+  calculateRabTotal,
+  calculateRabTotals,
+  DEFAULT_PPN_RATE,
+  normalizePercent,
+  sanitizeNumber,
+} from "./rab-calc";
+import { formatDate, formatPercentLabel } from "./format";
 import {
   companyContactLine,
   companyProfile,
@@ -206,7 +213,23 @@ type TableRow =
   | { kind: "heading"; level: 0 | 1 | 2; label: string }
   | { kind: "item"; number: number; item: RabWorkItem }
   | { kind: "subtotal"; level: 0 | 1 | 2; label: string; amount: number }
+  | { kind: "subtotal_total"; label: string; amount: number }
+  | { kind: "ppn"; label: string; amount: number; rate: number }
   | { kind: "grand_total"; label: string; amount: number };
+
+interface RecapSummaryConfig {
+  /** Baris GRAND TOTAL pada sheet RAB. */
+  grandTotalRow: number;
+  /** Baris SUBTOTAL pada sheet RAB (hanya saat PPN aktif). */
+  subtotalRow: number | null;
+  /** Baris PPN pada sheet RAB (hanya saat PPN aktif). */
+  ppnRow: number | null;
+  ppnEnabled: boolean;
+  rate: number;
+  subtotal: number;
+  ppnAmount: number;
+  grandTotal: number;
+}
 
 export interface RabExcelHeaderLayout {
   /** Baris kop sampai header tabel (belum termasuk data). */
@@ -313,7 +336,7 @@ function writeRecapWorksheet(
   groupSummary: GroupSummary,
   levelZeroSubtotals: LevelZeroGroupSubtotal[],
   ungroupedItemRows: number[],
-  rabGrandTotalRow: number,
+  summary: RecapSummaryConfig,
 ) {
   const name = sanitizeExcelText(profile.name.trim());
   const contact = sanitizeExcelText(companyContactLine(profile));
@@ -436,7 +459,11 @@ function writeRecapWorksheet(
       const isFlatDocument =
         groupSummary.rows.length === 1 && levelZeroSubtotals.length === 0;
       if (isFlatDocument) {
-        formula = `'RAB'!F${rabGrandTotalRow}`;
+        const targetRow =
+          summary.ppnEnabled && summary.subtotalRow !== null
+            ? summary.subtotalRow
+            : summary.grandTotalRow;
+        formula = `'RAB'!F${targetRow}`;
       } else {
         const crossSheetRanges = itemRanges(ungroupedItemRows)
           .split(",")
@@ -512,36 +539,112 @@ function writeRecapWorksheet(
     });
   }
 
-  const grandTotalRow = firstRecapRow + Math.max(recapRows.length, 1);
+  const summaryStartRow = firstRecapRow + Math.max(recapRows.length, 1);
   const grandTotalStyle: ExcelCellStyle = {
     font: { bold: true, size: 11, color: { argb: COLOR.white } },
     fill: solidFill(COLOR.navy),
     border: bodyBorder,
     alignment: right,
   };
-  const grandLabelCell = worksheet.getCell(grandTotalRow, 1);
-  grandLabelCell.value = "GRAND TOTAL";
-  styleExcelCell(grandLabelCell, grandTotalStyle);
-  styleExcelCell(worksheet.getCell(grandTotalRow, 2), grandTotalStyle);
 
-  const grandAmountCell = worksheet.getCell(grandTotalRow, 3);
-  styleExcelCell(grandAmountCell, grandTotalStyle);
-  if (recapRows.length > 0) {
-    const first = recapRows[0].excelRow;
-    const last = recapRows[recapRows.length - 1].excelRow;
-    grandAmountCell.value = {
-      formula: buildRecapGrandTotalFormula(first, last),
-      result: groupSummary.total,
-    };
+  if (!summary.ppnEnabled) {
+    const grandTotalRow = summaryStartRow;
+    const grandLabelCell = worksheet.getCell(grandTotalRow, 1);
+    grandLabelCell.value = "GRAND TOTAL";
+    styleExcelCell(grandLabelCell, grandTotalStyle);
+    styleExcelCell(worksheet.getCell(grandTotalRow, 2), grandTotalStyle);
+
+    const grandAmountCell = worksheet.getCell(grandTotalRow, 3);
+    styleExcelCell(grandAmountCell, grandTotalStyle);
+    if (recapRows.length > 0) {
+      const first = recapRows[0].excelRow;
+      const last = recapRows[recapRows.length - 1].excelRow;
+      grandAmountCell.value = {
+        formula: buildRecapGrandTotalFormula(first, last),
+        result: groupSummary.total,
+      };
+    } else {
+      grandAmountCell.value = {
+        formula: `'RAB'!F${summary.grandTotalRow}`,
+        result: 0,
+      };
+    }
+    grandAmountCell.numFmt = moneyFormatFor(groupSummary.total);
+    merges.push(`A${grandTotalRow}:B${grandTotalRow}`);
+    worksheet.getRow(grandTotalRow).height = 24;
   } else {
-    grandAmountCell.value = {
-      formula: `'RAB'!F${rabGrandTotalRow}`,
-      result: 0,
+    const subtotalRow = summaryStartRow;
+    const ppnRow = subtotalRow + 1;
+    const grandTotalRow = ppnRow + 1;
+
+    const subtotalStyle: ExcelCellStyle = {
+      font: { bold: true, size: 10, color: { argb: COLOR.text } },
+      fill: solidFill(COLOR.navySoft),
+      border: bodyBorder,
+      alignment: right,
     };
+    const ppnStyle: ExcelCellStyle = {
+      font: { bold: true, size: 10, color: { argb: COLOR.text } },
+      fill: solidFill(COLOR.light),
+      border: bodyBorder,
+      alignment: right,
+    };
+    const writeSummaryLabel = (
+      row: number,
+      label: string,
+      style: ExcelCellStyle,
+    ) => {
+      worksheet.getCell(row, 1).value = label;
+      styleExcelCell(worksheet.getCell(row, 1), style);
+      styleExcelCell(worksheet.getCell(row, 2), style);
+      merges.push(`A${row}:B${row}`);
+    };
+
+    writeSummaryLabel(subtotalRow, "SUBTOTAL", subtotalStyle);
+    const subtotalAmountCell = worksheet.getCell(subtotalRow, 3);
+    styleExcelCell(subtotalAmountCell, subtotalStyle);
+    if (recapRows.length > 0) {
+      const first = recapRows[0].excelRow;
+      const last = recapRows[recapRows.length - 1].excelRow;
+      subtotalAmountCell.value = {
+        formula: buildRecapGrandTotalFormula(first, last),
+        result: summary.subtotal,
+      };
+    } else if (summary.subtotalRow !== null) {
+      subtotalAmountCell.value = {
+        formula: `'RAB'!F${summary.subtotalRow}`,
+        result: summary.subtotal,
+      };
+    } else {
+      subtotalAmountCell.value = summary.subtotal;
+    }
+    subtotalAmountCell.numFmt = moneyFormatFor(summary.subtotal);
+    worksheet.getRow(subtotalRow).height = 22;
+
+    writeSummaryLabel(
+      ppnRow,
+      `PPN (${formatPercentLabel(summary.rate)})`,
+      ppnStyle,
+    );
+    const ppnAmountCell = worksheet.getCell(ppnRow, 3);
+    styleExcelCell(ppnAmountCell, ppnStyle);
+    ppnAmountCell.value = {
+      formula: `ROUND(C${subtotalRow}*${summary.rate}/100,2)`,
+      result: summary.ppnAmount,
+    };
+    ppnAmountCell.numFmt = moneyFormatFor(summary.ppnAmount);
+    worksheet.getRow(ppnRow).height = 22;
+
+    writeSummaryLabel(grandTotalRow, "GRAND TOTAL", grandTotalStyle);
+    const grandAmountCell = worksheet.getCell(grandTotalRow, 3);
+    styleExcelCell(grandAmountCell, grandTotalStyle);
+    grandAmountCell.value = {
+      formula: `C${subtotalRow}+C${ppnRow}`,
+      result: summary.grandTotal,
+    };
+    grandAmountCell.numFmt = moneyFormatFor(summary.grandTotal);
+    worksheet.getRow(grandTotalRow).height = 24;
   }
-  grandAmountCell.numFmt = moneyFormatFor(groupSummary.total);
-  merges.push(`A${grandTotalRow}:B${grandTotalRow}`);
-  worksheet.getRow(grandTotalRow).height = 24;
 
   RECAP_COLUMNS.forEach((column, index) => {
     worksheet.getColumn(index + 1).width = column.wch;
@@ -600,6 +703,14 @@ export async function buildRabWorkbook(
   const firstTableRow = header.firstTableRow;
 
   const total = calculateRabTotal(detail.items);
+  const ppnEnabled = detail.ppnEnabled === true;
+  const ppnRate = normalizePercent(
+    detail.ppnRate ?? DEFAULT_PPN_RATE,
+    DEFAULT_PPN_RATE,
+  );
+  const totals = ppnEnabled
+    ? calculateRabTotals(detail.items, { ppnEnabled: true, ppnRate })
+    : { subtotal: total, ppnAmount: 0, grandTotal: total };
   const displayRows = buildDisplayRows(detail.items);
 
   const table: TableRow[] = [];
@@ -621,8 +732,26 @@ export async function buildRabWorkbook(
       });
     }
   }
-  table.push({ kind: "grand_total", label: "GRAND TOTAL", amount: total });
+  const terminalStartIndex = table.length;
+  if (ppnEnabled) {
+    table.push({
+      kind: "subtotal_total",
+      label: "SUBTOTAL",
+      amount: totals.subtotal,
+    });
+    table.push({
+      kind: "ppn",
+      label: `PPN (${formatPercentLabel(ppnRate)})`,
+      amount: totals.ppnAmount,
+      rate: ppnRate,
+    });
+    table.push({ kind: "grand_total", label: "GRAND TOTAL", amount: totals.grandTotal });
+  } else {
+    table.push({ kind: "grand_total", label: "GRAND TOTAL", amount: total });
+  }
   const grandTotalExcelRow = firstTableRow + table.length - 1;
+  const rabSubtotalExcelRow = ppnEnabled ? firstTableRow + terminalStartIndex : null;
+  const rabPpnExcelRow = ppnEnabled ? firstTableRow + terminalStartIndex + 1 : null;
 
   // Baris item per cakupan (untuk formula SUM yang tidak menghitung subtotal).
   const subtotalItemRows = new Map<number, number[]>();
@@ -818,7 +947,7 @@ export async function buildRabWorkbook(
       return;
     }
 
-    if (row.kind === "grand_total") {
+    if (row.kind === "subtotal_total") {
       const style: ExcelCellStyle = {
         font: { bold: true, size: 11, color: { argb: COLOR.white } },
         fill: solidFill(COLOR.navy),
@@ -833,6 +962,55 @@ export async function buildRabWorkbook(
       styleExcelCell(amountCell, style);
       amountCell.value = grandTotalFormula
         ? { formula: grandTotalFormula, result: row.amount }
+        : row.amount;
+      amountCell.numFmt = moneyFormatFor(row.amount);
+      merges.push(`A${excelRow}:E${excelRow}`);
+      worksheet.getRow(excelRow).height = 24;
+      return;
+    }
+
+    if (row.kind === "ppn") {
+      const style: ExcelCellStyle = {
+        font: { bold: true, size: 10, color: { argb: COLOR.text } },
+        fill: solidFill(COLOR.navySoft),
+        border: bodyBorder,
+        alignment: right,
+      };
+      worksheet.getCell(`A${excelRow}`).value = sanitizeExcelText(row.label);
+      for (const column of ["A", "B", "C", "D", "E"]) {
+        styleExcelCell(worksheet.getCell(`${column}${excelRow}`), style);
+      }
+      const amountCell = worksheet.getCell(`F${excelRow}`);
+      styleExcelCell(amountCell, style);
+      const subtotalRow = excelRow - 1;
+      amountCell.value = {
+        formula: `ROUND(F${subtotalRow}*${row.rate}/100,2)`,
+        result: row.amount,
+      };
+      amountCell.numFmt = moneyFormatFor(row.amount);
+      merges.push(`A${excelRow}:E${excelRow}`);
+      worksheet.getRow(excelRow).height = 22;
+      return;
+    }
+
+    if (row.kind === "grand_total") {
+      const style: ExcelCellStyle = {
+        font: { bold: true, size: 11, color: { argb: COLOR.white } },
+        fill: solidFill(COLOR.navy),
+        border: bodyBorder,
+        alignment: right,
+      };
+      worksheet.getCell(`A${excelRow}`).value = sanitizeExcelText(row.label);
+      for (const column of ["A", "B", "C", "D", "E"]) {
+        styleExcelCell(worksheet.getCell(`${column}${excelRow}`), style);
+      }
+      const amountCell = worksheet.getCell(`F${excelRow}`);
+      styleExcelCell(amountCell, style);
+      const formula = ppnEnabled
+        ? `F${excelRow - 2}+F${excelRow - 1}`
+        : grandTotalFormula;
+      amountCell.value = formula
+        ? { formula, result: row.amount }
         : row.amount;
       amountCell.numFmt = moneyFormatFor(row.amount);
       merges.push(`A${excelRow}:E${excelRow}`);
@@ -932,7 +1110,16 @@ export async function buildRabWorkbook(
     summarizeGroups(detail.items),
     levelZeroSubtotals,
     ungroupedItemRows,
-    grandTotalExcelRow,
+    {
+      grandTotalRow: grandTotalExcelRow,
+      subtotalRow: rabSubtotalExcelRow,
+      ppnRow: rabPpnExcelRow,
+      ppnEnabled,
+      rate: ppnRate,
+      subtotal: totals.subtotal,
+      ppnAmount: totals.ppnAmount,
+      grandTotal: totals.grandTotal,
+    },
   );
 
   return workbook;

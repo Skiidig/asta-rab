@@ -1,6 +1,10 @@
 import type { Borders, Fill, Workbook } from "exceljs";
 
-import type { ComparisonResult, ComparisonRow } from "@/lib/rab-compare";
+import type {
+  ComparisonPpnSummary,
+  ComparisonResult,
+  ComparisonRow,
+} from "@/lib/rab-compare";
 import {
   excelBufferToArrayBuffer,
   loadExcelJs,
@@ -28,6 +32,8 @@ export interface ComparisonExcelInput {
   comparison: ComparisonExcelSide;
   /** Snapshot hasil perbandingan saat tombol ditekan. */
   result: ComparisonResult;
+  /** Ringkasan PPN kedua dokumen; baris rincian hanya ditambahkan saat anyEnabled. */
+  ppn?: ComparisonPpnSummary;
   exportedAt?: Date;
   /** Zona waktu laporan; default WITA (Asia/Makassar). */
   timeZone?: string;
@@ -394,6 +400,92 @@ export async function buildComparisonWorkbook(
   worksheet.getRow(5).height = metaHeight(timestamp);
   worksheet.getRow(6).height = 30;
 
+  const extraMerges: string[] = [];
+  const ppn = input.ppn?.anyEnabled ? input.ppn : null;
+  if (ppn) {
+    const breakdownStartRow = totalRow + 1;
+    const addBreakdownValueRow = (
+      row: number,
+      label: string,
+      column: "B" | "C",
+      value: number,
+      emphasized = false,
+    ) => {
+      const labelCell = worksheet.getCell(row, 1);
+      labelCell.value = sanitizeExcelText(label);
+      styleExcelCell(labelCell, {
+        font: { bold: emphasized, color: { argb: "FF374151" } },
+        ...(emphasized ? { fill: TOTAL_FILL } : {}),
+        border: { bottom: BORDER_THIN },
+        alignment: { vertical: "middle" },
+      });
+
+      const valueCell = worksheet.getCell(`${column}${row}`);
+      valueCell.value = value;
+      valueCell.numFmt = MONEY_FORMAT;
+      styleExcelCell(valueCell, {
+        font: { bold: emphasized, color: { argb: "FF1F2A37" } },
+        ...(emphasized ? { fill: TOTAL_FILL } : {}),
+        border: { bottom: BORDER_THIN },
+        alignment: { vertical: "middle", horizontal: "right" },
+      });
+      worksheet.getRow(row).height = 18;
+    };
+
+    addBreakdownValueRow(
+      breakdownStartRow,
+      "Subtotal acuan (pra-PPN)",
+      "B",
+      ppn.baseline.subtotal,
+    );
+    addBreakdownValueRow(
+      breakdownStartRow + 1,
+      "PPN acuan",
+      "B",
+      ppn.baseline.ppnAmount,
+    );
+    addBreakdownValueRow(
+      breakdownStartRow + 2,
+      "Grand Total acuan",
+      "B",
+      ppn.baseline.grandTotal,
+      true,
+    );
+    addBreakdownValueRow(
+      breakdownStartRow + 3,
+      "Subtotal pembanding (pra-PPN)",
+      "C",
+      ppn.comparison.subtotal,
+    );
+    addBreakdownValueRow(
+      breakdownStartRow + 4,
+      "PPN pembanding",
+      "C",
+      ppn.comparison.ppnAmount,
+    );
+    addBreakdownValueRow(
+      breakdownStartRow + 5,
+      "Grand Total pembanding",
+      "C",
+      ppn.comparison.grandTotal,
+      true,
+    );
+
+    const noteRow = breakdownStartRow + 6;
+    const noteLabelCell = worksheet.getCell(noteRow, 1);
+    noteLabelCell.value = "Catatan PPN";
+    styleExcelCell(noteLabelCell, {
+      font: { bold: true, color: { argb: "FF374151" } },
+      alignment: { vertical: "top" },
+    });
+    const noteText = ppn.note ? sanitizeExcelText(ppn.note) : "—";
+    const noteCell = worksheet.getCell(noteRow, 2);
+    noteCell.value = noteText;
+    styleExcelCell(noteCell, noteStyle);
+    worksheet.getRow(noteRow).height = metaHeight(noteText);
+    extraMerges.push(`B${noteRow}:E${noteRow}`);
+  }
+
   for (const range of [
     `A${TITLE_ROW}:E${TITLE_ROW}`,
     "B2:E2",
@@ -401,6 +493,7 @@ export async function buildComparisonWorkbook(
     "B4:E4",
     "B5:E5",
     "B6:E6",
+    ...extraMerges,
   ]) {
     worksheet.mergeCells(range);
   }
