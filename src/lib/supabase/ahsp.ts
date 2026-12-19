@@ -1,6 +1,7 @@
 import {
   clampCoefficient,
   clampUnitPrice,
+  normalizeOverheadProfitPercent,
   normalizeResourceCategory,
   normalizeAhspCategory,
   type AhspAnalysisInput,
@@ -31,6 +32,7 @@ export interface AhspAnalysisRow {
   category: string;
   unit: string;
   description: string | null;
+  overhead_profit_percent?: number | string | null;
   created_at: string;
   updated_at: string;
 }
@@ -49,12 +51,16 @@ export interface AhspComponentRow {
 }
 
 export function mapAhspAnalysisRow(row: AhspAnalysisRow): AhspAnalysis {
+  const overheadProfitPercent = normalizeOverheadProfitPercent(
+    row.overhead_profit_percent,
+  );
   return {
     id: row.id,
     name: asText(row.name).trim() || "Tanpa nama",
     category: normalizeAhspCategory(row.category),
     unit: asUnit(row.unit),
     description: asText(row.description),
+    ...(overheadProfitPercent > 0 ? { overheadProfitPercent } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at ?? row.created_at,
   };
@@ -89,6 +95,13 @@ function analysisColumns(input: AhspAnalysisInput) {
     category: normalizeAhspCategory(input.category),
     unit: input.unit,
     description: input.description.trim() || null,
+    ...(input.overheadProfitPercent !== undefined
+      ? {
+          overhead_profit_percent: normalizeOverheadProfitPercent(
+            input.overheadProfitPercent,
+          ),
+        }
+      : {}),
   };
 }
 

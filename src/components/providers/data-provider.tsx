@@ -13,7 +13,13 @@ import {
 
 import { toErrorMessage } from "@/lib/errors";
 import { useAuth } from "@/components/providers/auth-provider";
-import { calculateItemAmount } from "@/lib/rab-calc";
+import {
+  DEFAULT_PPN_RATE,
+  calculateItemAmount,
+  calculateRabTotals,
+  calculateRabTotalsFromSubtotal,
+  normalizePercent,
+} from "@/lib/rab-calc";
 import {
   planCreateGroupWithItem,
   planMoveItemToGroup,
@@ -81,6 +87,8 @@ export interface DocumentInput {
   projectId: string;
   title: string;
   date: string;
+  ppnEnabled?: boolean;
+  ppnRate?: number;
 }
 
 export type DocumentPatchInput = Partial<DocumentInput>;
@@ -261,14 +269,36 @@ function applySingleItemUpdate(
   const baseDocTotal = Number.isFinite(previousDoc.total)
     ? previousDoc.total
     : 0;
-  const nextDocTotal = clampNonNegativeTotal(baseDocTotal + delta);
+  const ppnEnabled = previousDoc.ppnEnabled === true;
+  let nextDocTotal: number;
+  let nextDoc: RabDocument;
+
+  if (ppnEnabled) {
+    const baseSubtotal = previousDoc.subtotal ?? previousDoc.total;
+    const safeSubtotal = Number.isFinite(baseSubtotal) ? baseSubtotal : 0;
+    const nextSubtotal = clampNonNegativeTotal(safeSubtotal + delta);
+    const nextTotals = calculateRabTotalsFromSubtotal(nextSubtotal, {
+      ppnEnabled: true,
+      ppnRate: previousDoc.ppnRate,
+    });
+    nextDocTotal = nextTotals.grandTotal;
+    nextDoc = {
+      ...previousDoc,
+      subtotal: nextTotals.subtotal,
+      ppnAmount: nextTotals.ppnAmount,
+      total: nextDocTotal,
+    };
+  } else {
+    nextDocTotal = clampNonNegativeTotal(baseDocTotal + delta);
+    nextDoc = {
+      ...previousDoc,
+      total: nextDocTotal,
+    };
+  }
   const appliedDelta = nextDocTotal - baseDocTotal;
 
   const nextDocuments = state.documents.slice();
-  nextDocuments[docIndex] = {
-    ...previousDoc,
-    total: nextDocTotal,
-  };
+  nextDocuments[docIndex] = nextDoc;
 
   let nextProjects = state.projects;
   if (appliedDelta !== 0) {
@@ -842,20 +872,86 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           });
         },
         onDocumentUpdated: (updated) => {
-          commit((state) => ({
-            ...state,
-            documents: state.documents.map((document) =>
-              document.id === updated.id
-                ? {
-                    ...document,
-                    ...updated,
-                    projectName: document.projectName,
-                    total: document.total,
-                    itemCount: document.itemCount,
-                  }
-                : document,
-            ),
-          }));
+          commit((state) => {
+            const docIndex = state.documents.findIndex(
+              (document) => document.id === updated.id,
+            );
+            if (docIndex === -1) return state;
+
+            const existing = state.documents[docIndex];
+            const ppnEnabled = updated.ppnEnabled === true;
+            const ppnRate = normalizePercent(
+              updated.ppnRate ?? DEFAULT_PPN_RATE,
+              DEFAULT_PPN_RATE,
+            );
+            const loadedItems = state.items[updated.id];
+            const totals = Array.isArray(loadedItems)
+              ? calculateRabTotals(loadedItems, { ppnEnabled, ppnRate })
+              : calculateRabTotalsFromSubtotal(
+                  existing.subtotal ?? existing.total,
+                  { ppnEnabled, ppnRate },
+                );
+
+            const nextDocument: RabDocument = {
+              ...existing,
+              ...updated,
+              projectName: existing.projectName,
+              itemCount: existing.itemCount,
+              total: totals.grandTotal,
+            };
+
+            if (ppnEnabled) {
+              nextDocument.ppnEnabled = true;
+              nextDocument.ppnRate = ppnRate;
+              nextDocument.subtotal = totals.subtotal;
+              nextDocument.ppnAmount = totals.ppnAmount;
+            } else {
+              delete nextDocument.ppnEnabled;
+              delete nextDocument.subtotal;
+              delete nextDocument.ppnAmount;
+              if (ppnRate !== DEFAULT_PPN_RATE) {
+                nextDocument.ppnRate = ppnRate;
+              } else {
+                delete nextDocument.ppnRate;
+              }
+            }
+
+            const baseDocTotal = Number.isFinite(existing.total)
+              ? existing.total
+              : 0;
+            const appliedDelta = totals.grandTotal - baseDocTotal;
+
+            const nextDocuments = state.documents.slice();
+            nextDocuments[docIndex] = nextDocument;
+
+            let nextProjects = state.projects;
+            if (appliedDelta !== 0) {
+              const projectIndex = state.projects.findIndex(
+                (project) => project.id === existing.projectId,
+              );
+              if (projectIndex !== -1) {
+                const previousProject = state.projects[projectIndex];
+                const baseProjectTotal = Number.isFinite(
+                  previousProject.totalRab,
+                )
+                  ? previousProject.totalRab
+                  : 0;
+                nextProjects = state.projects.slice();
+                nextProjects[projectIndex] = {
+                  ...previousProject,
+                  totalRab: clampNonNegativeTotal(
+                    baseProjectTotal + appliedDelta,
+                  ),
+                };
+              }
+            }
+
+            return {
+              ...state,
+              projects: nextProjects,
+              documents: nextDocuments,
+            };
+          });
         },
       },
     );
