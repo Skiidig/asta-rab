@@ -33,7 +33,8 @@ export function slugifyFileName(
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^A-Za-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "")
-    .slice(0, maxLength);
+    .slice(0, maxLength)
+    .replace(/_+$/g, "");
 
   return slug || fallback;
 }
