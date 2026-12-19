@@ -12,6 +12,11 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Playwright & Vitest generated artifacts:
+    "playwright-report/**",
+    "test-results/**",
+    "blob-report/**",
+    ".vitest/**",
   ]),
 ]);
 
