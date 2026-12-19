@@ -66,6 +66,22 @@ export function formatPercent(value: number) {
   return `${percentFormatter.format(safe)}%`;
 }
 
+const tariffPercentFormatter = new Intl.NumberFormat("id-ID", {
+  maximumFractionDigits: 2,
+});
+
+/**
+ * Label tarif persen ringkas dan konsisten untuk UI, Excel, dan PDF:
+ * `11` → `"11%"`, `11.5` → `"11,5%"` (locale id-ID, tanpa nol menggantung).
+ * Nilai non-finite/negatif/>100 dinormalisasi ke rentang 0..100.
+ */
+export function formatPercentLabel(rate: number) {
+  const safe = Number.isFinite(rate)
+    ? Math.min(100, Math.max(0, rate))
+    : 0;
+  return `${tariffPercentFormatter.format(safe)}%`;
+}
+
 /** `14 Nov 2026` — corrupt/empty input renders `—` instead of throwing. */
 export function formatDate(value: string | Date) {
   if (typeof value === "string" && value.trim() === "") return "—";

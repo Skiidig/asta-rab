@@ -1,4 +1,11 @@
 import type { GroupSummary, GroupSummaryRow } from "./rab-hierarchy";
+import {
+  calculateRabTotals,
+  DEFAULT_PPN_RATE,
+  normalizePercent,
+} from "./rab-calc";
+import { formatPercentLabel } from "./format";
+import type { RabWorkItem } from "@/types";
 
 /**
  * Perbandingan dua rekap GROUP utama.
@@ -72,6 +79,90 @@ function byLabel(rows: GroupSummaryRow[]): Map<string, GroupSummaryRow[]> {
     else map.set(row.label, [row]);
   }
   return map;
+}
+
+/** Dokumen minimal untuk ringkasan PPN perbandingan. */
+export interface ComparisonPpnDocument {
+  items: Pick<RabWorkItem, "volume" | "unitPrice">[];
+  ppnEnabled?: boolean;
+  ppnRate?: number;
+}
+
+export interface ComparisonPpnSide {
+  enabled: boolean;
+  rate: number;
+  subtotal: number;
+  ppnAmount: number;
+  grandTotal: number;
+}
+
+export interface ComparisonPpnSummary {
+  baseline: ComparisonPpnSide;
+  comparison: ComparisonPpnSide;
+  anyEnabled: boolean;
+  ratesDiffer: boolean;
+  note: string | null;
+}
+
+function ppnSideOf(document: ComparisonPpnDocument): ComparisonPpnSide {
+  const enabled = document.ppnEnabled === true;
+  const rate = normalizePercent(
+    document.ppnRate ?? DEFAULT_PPN_RATE,
+    DEFAULT_PPN_RATE,
+  );
+  const totals = calculateRabTotals(document.items, {
+    ppnEnabled: enabled,
+    ppnRate: rate,
+  });
+  return {
+    enabled,
+    rate,
+    subtotal: totals.subtotal,
+    ppnAmount: totals.ppnAmount,
+    grandTotal: totals.grandTotal,
+  };
+}
+
+/**
+ * Ringkasan PPN untuk perbandingan dokumen.
+ *
+ * Perbandingan kelompok tetap memakai subtotal pra-PPN agar invariant
+ * rekonsiliasi `sum(selisih baris) === selisih total` terjaga. Helper ini
+ * memberi info PPN/grand total per sisi plus catatan yang ditampilkan saat
+ * salah satu dokumen memakai PPN.
+ */
+export function buildComparisonPpnSummary(
+  baseline: ComparisonPpnDocument,
+  comparison: ComparisonPpnDocument,
+): ComparisonPpnSummary {
+  const baselineSide = ppnSideOf(baseline);
+  const comparisonSide = ppnSideOf(comparison);
+  const anyEnabled = baselineSide.enabled || comparisonSide.enabled;
+  const ratesDiffer =
+    baselineSide.enabled &&
+    comparisonSide.enabled &&
+    baselineSide.rate !== comparisonSide.rate;
+
+  let note: string | null = null;
+  if (anyEnabled) {
+    if (baselineSide.enabled && comparisonSide.enabled) {
+      note = ratesDiffer
+        ? `Perbandingan kelompok memakai subtotal pra-PPN. Tarif PPN berbeda: acuan ${formatPercentLabel(baselineSide.rate)}, pembanding ${formatPercentLabel(comparisonSide.rate)}.`
+        : `Perbandingan kelompok memakai subtotal pra-PPN. PPN aktif di kedua dokumen (${formatPercentLabel(baselineSide.rate)}).`;
+    } else if (baselineSide.enabled) {
+      note = `Perbandingan kelompok memakai subtotal pra-PPN. PPN aktif hanya pada dokumen acuan (${formatPercentLabel(baselineSide.rate)}); dokumen pembanding tanpa PPN.`;
+    } else {
+      note = `Perbandingan kelompok memakai subtotal pra-PPN. PPN aktif hanya pada dokumen pembanding (${formatPercentLabel(comparisonSide.rate)}); dokumen acuan tanpa PPN.`;
+    }
+  }
+
+  return {
+    baseline: baselineSide,
+    comparison: comparisonSide,
+    anyEnabled,
+    ratesDiffer,
+    note,
+  };
 }
 
 /**

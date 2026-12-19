@@ -35,8 +35,19 @@ export interface RabDocument {
   projectName: string;
   /** ISO 8601 date, or `""` when not set */
   date: string;
-  /** Total estimated cost in IDR (derived from items) */
+  /**
+   * Total estimasi biaya dalam IDR: grand total (subtotal + PPN; sama dengan
+   * subtotal bila PPN nonaktif).
+   */
   total: number;
+  /** true bila PPN diterapkan; field absen berarti false (backward-compatible). */
+  ppnEnabled?: boolean;
+  /** Tarif PPN persen 0..100; field absen berarti default 11.00. */
+  ppnRate?: number;
+  /** Subtotal pra-PPN (hanya disertakan saat PPN aktif). */
+  subtotal?: number;
+  /** Nominal PPN (hanya disertakan saat PPN aktif). */
+  ppnAmount?: number;
   /** Number of line items in the document (derived) */
   itemCount: number;
   /** ISO 8601 timestamp the document row was created */
@@ -161,6 +172,8 @@ export interface AhspAnalysis {
   /** Satuan hasil pekerjaan, mis. "m3" */
   unit: RabUnit;
   description: string;
+  /** Overhead & Profit persen 0..100; field absen berarti 0 (backward-compatible). */
+  overheadProfitPercent?: number;
   createdAt: string;
   updatedAt: string;
 }

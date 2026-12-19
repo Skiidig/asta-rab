@@ -1,4 +1,5 @@
 import type { AhspAnalysisDetail, AhspComponent, AhspResourceCategory, RabUnit } from "@/types";
+import { normalizePercent } from "./rab-calc";
 
 /**
  * AHSP — konstanta, perhitungan, dan helper murni.
@@ -45,6 +46,8 @@ export interface AhspAnalysisInput {
   category: string;
   unit: RabUnit;
   description: string;
+  /** Overhead & Profit persen 0..100; absen = 0 (backward-compatible). */
+  overheadProfitPercent?: number;
 }
 
 export interface AhspComponentInput {
@@ -66,6 +69,10 @@ const MICRO_PER_UNIT = BigInt(1_000_000);
 const CENTS_PER_UNIT = BigInt(100);
 const ZERO = BigInt(0);
 const TWO = BigInt(2);
+const OVERHEAD_HALF_BASIS_POINT = BigInt(5000);
+const OVERHEAD_BASIS_POINT_DENOMINATOR = BigInt(10000);
+
+export const DEFAULT_OVERHEAD_PROFIT_PERCENT = 0;
 
 /**
  * Batas maksimum input sesuai presisi kolom Postgres:
@@ -199,6 +206,65 @@ export function totalCost(components: AhspCostInput[]): number {
   return Number(totalCostCents(components)) / Number(CENTS_PER_UNIT);
 }
 
+/** Normalisasi Overhead & Profit: 0..100, 2 desimal, default 0. */
+export function normalizeOverheadProfitPercent(value: unknown): number {
+  return normalizePercent(value, DEFAULT_OVERHEAD_PROFIT_PERCENT);
+}
+
+/** Nominal overhead/profit dalam sen: round half-up(subtotalSen × persen / 100). */
+export function overheadProfitCents(
+  components: AhspCostInput[],
+  overheadProfitPercent = DEFAULT_OVERHEAD_PROFIT_PERCENT,
+): bigint {
+  const subtotal = totalCostCents(components);
+  if (subtotal === ZERO) return ZERO;
+
+  // Persen 2 desimal → basis point (× 100). Contoh 11,50% → 1150n.
+  const basisPoints = decimalToScaledInteger(
+    normalizeOverheadProfitPercent(overheadProfitPercent),
+    100,
+  );
+  if (basisPoints === ZERO) return ZERO;
+
+  return (
+    (subtotal * basisPoints + OVERHEAD_HALF_BASIS_POINT) /
+    OVERHEAD_BASIS_POINT_DENOMINATOR
+  );
+}
+
+export interface AhspCostAnalysis {
+  components: AhspComponent[];
+  overheadProfitPercent?: number;
+}
+
+/** Subtotal komponen sebelum overhead & profit, dalam sen. */
+export function analysisSubtotalCents(analysis: { components: AhspComponent[] }): bigint {
+  return totalCostCents(analysis.components);
+}
+
+/** Subtotal komponen sebelum overhead & profit, dalam rupiah. */
+export function analysisSubtotal(analysis: { components: AhspComponent[] }): number {
+  return Number(analysisSubtotalCents(analysis)) / Number(CENTS_PER_UNIT);
+}
+
+/** Nominal overhead & profit analisis dalam sen. */
+export function analysisOverheadCents(analysis: AhspCostAnalysis): bigint {
+  return overheadProfitCents(
+    analysis.components,
+    normalizeOverheadProfitPercent(analysis.overheadProfitPercent),
+  );
+}
+
+/** Nominal overhead & profit analisis dalam rupiah. */
+export function analysisOverhead(analysis: AhspCostAnalysis): number {
+  return Number(analysisOverheadCents(analysis)) / Number(CENTS_PER_UNIT);
+}
+
+/** Total harga satuan analisis (subtotal komponen + overhead & profit), dalam sen. */
+export function analysisTotalCents(analysis: AhspCostAnalysis): bigint {
+  return analysisSubtotalCents(analysis) + analysisOverheadCents(analysis);
+}
+
 export interface AhspGroup {
   category: AhspResourceCategory;
   components: AhspComponent[];
@@ -305,11 +371,11 @@ export function ahspAnalysisToWorkItemPreset(analysis: AhspAnalysisDetail) {
   return {
     description: analysis.name,
     unit: analysis.unit,
-    unitPrice: totalCost(analysis.components),
+    unitPrice: analysisTotal(analysis),
   };
 }
 
-/** Total harga satuan sebuah analisis (rupiah). */
-export function analysisTotal(analysis: { components: AhspComponent[] }): number {
-  return totalCost(analysis.components);
+/** Total harga satuan sebuah analisis (subtotal komponen + overhead & profit). */
+export function analysisTotal(analysis: AhspCostAnalysis): number {
+  return Number(analysisTotalCents(analysis)) / Number(CENTS_PER_UNIT);
 }

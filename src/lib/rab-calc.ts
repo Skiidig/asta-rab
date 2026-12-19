@@ -35,9 +35,146 @@ export function calculateItemAmount(item: Pick<RabWorkItem, "volume" | "unitPric
   return volume * unitPrice;
 }
 
-/** Sum of all line-item amounts — the document's total RAB. */
+/** Sum of all line-item amounts — subtotal pra-PPN dokumen RAB. */
 export function calculateRabTotal(items: Pick<RabWorkItem, "volume" | "unitPrice">[]) {
   return items.reduce((total, item) => total + calculateItemAmount(item), 0);
+}
+
+export const DEFAULT_PPN_RATE = 11;
+/** Presisi desimal nominal RAB untuk penjumlahan exact (skala 6 desimal). */
+export const RAB_DECIMAL_SCALE = 6;
+
+export interface RabPpnConfig {
+  ppnEnabled?: boolean;
+  ppnRate?: number;
+}
+
+export interface RabTotals {
+  subtotal: number;
+  ppnAmount: number;
+  grandTotal: number;
+}
+
+const BIG_ZERO = BigInt(0);
+const BIG_ONE = BigInt(1);
+const BIG_TWO = BigInt(2);
+const BIG_TEN = BigInt(10);
+const PPN_DENOMINATOR = BigInt(100_000_000);
+const CENTS_TO_SIX_DECIMAL_SCALE = BigInt(10_000);
+const MAX_PERCENT = 100;
+
+function pow10(exponent: number): bigint {
+  let result = BIG_ONE;
+  for (let index = 0; index < exponent; index += 1) {
+    result *= BIG_TEN;
+  }
+  return result;
+}
+
+/**
+ * Ubah angka desimal (termasuk notasi eksponen dari `String(number)`) menjadi
+ * BigInt berskala `10^scale`, dibulatkan half-up. Non-negatif untuk pemakaian
+ * persen/nominal; tanda negatif dipertahankan bila ada.
+ */
+function decimalToScaledInteger(value: number, scale: number): bigint {
+  if (!Number.isFinite(value)) return BIG_ZERO;
+  const negative = value < 0;
+  const text = String(Math.abs(value));
+  const [mantissa, exponentText] = text.split(/[eE]/);
+  const exponent = exponentText === undefined ? 0 : Number(exponentText);
+  const [integerPart, fractionPart = ""] = mantissa.split(".");
+  const rawDigits = `${integerPart}${fractionPart}`.replace(/^0+(?=\d)/, "");
+  const digits = BigInt(rawDigits || "0");
+  const scaledDigits = digits * pow10(scale);
+  const shift = exponent - fractionPart.length;
+
+  let magnitude: bigint;
+  if (shift >= 0) {
+    magnitude = scaledDigits * pow10(shift);
+  } else {
+    const divisor = pow10(-shift);
+    const quotient = scaledDigits / divisor;
+    const remainder = scaledDigits % divisor;
+    magnitude = remainder * BIG_TWO >= divisor ? quotient + BIG_ONE : quotient;
+  }
+  return negative ? -magnitude : magnitude;
+}
+
+/** Format BigInt berskala `10^scale` menjadi string desimal tanpa nol menggantung. */
+function scaledIntegerToDecimal(value: bigint, scale: number): string {
+  const negative = value < BIG_ZERO;
+  const magnitude = negative ? -value : value;
+  const digits = magnitude.toString().padStart(scale + 1, "0");
+  const integerPart = scale === 0 ? digits : digits.slice(0, digits.length - scale);
+  const fractionPart =
+    scale === 0 ? "" : digits.slice(-scale).replace(/0+$/, "");
+  const sign = negative && magnitude !== BIG_ZERO ? "-" : "";
+  return `${sign}${integerPart}${fractionPart ? `.${fractionPart}` : ""}`;
+}
+
+function quantizePercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const clamped = Math.min(MAX_PERCENT, Math.max(0, value));
+  return Number(
+    scaledIntegerToDecimal(decimalToScaledInteger(clamped, 2), 2),
+  );
+}
+
+/**
+ * Normalisasi persen (0..100) ke maksimal 2 desimal half-up.
+ * `null`/`undefined`/string kosong/non-finite memakai `fallback`.
+ */
+export function normalizePercent(value: unknown, fallback = 0): number {
+  const fallbackValue = quantizePercent(
+    typeof fallback === "number" ? fallback : 0,
+  );
+  if (value === null || value === undefined || value === "") return fallbackValue;
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? quantizePercent(parsed) : fallbackValue;
+}
+
+/**
+ * Hitung PPN dari subtotal yang sudah diketahui. `ppnAmount` dibulatkan
+ * half-up ke 2 desimal (sen); `grandTotal` dijumlahkan dengan exact decimal
+ * scaling 6 desimal agar tidak ada float noise (`0.1 + 0.2`).
+ */
+export function calculateRabTotalsFromSubtotal(
+  subtotal: number,
+  config: RabPpnConfig = {},
+): RabTotals {
+  const safeSubtotal = sanitizeNumber(subtotal);
+  const ppnEnabled = config.ppnEnabled === true;
+  const ppnRate = normalizePercent(
+    config.ppnRate ?? DEFAULT_PPN_RATE,
+    DEFAULT_PPN_RATE,
+  );
+
+  if (!ppnEnabled || safeSubtotal === 0 || ppnRate === 0) {
+    return { subtotal: safeSubtotal, ppnAmount: 0, grandTotal: safeSubtotal };
+  }
+
+  const subtotalScaled = decimalToScaledInteger(safeSubtotal, RAB_DECIMAL_SCALE);
+  const rateBasisPoints = decimalToScaledInteger(ppnRate, 2);
+  const ppnCents =
+    (subtotalScaled * rateBasisPoints + PPN_DENOMINATOR / BIG_TWO) /
+    PPN_DENOMINATOR;
+  const grandScaled = subtotalScaled + ppnCents * CENTS_TO_SIX_DECIMAL_SCALE;
+
+  return {
+    subtotal: safeSubtotal,
+    ppnAmount: Number(scaledIntegerToDecimal(ppnCents, 2)),
+    grandTotal: Number(
+      scaledIntegerToDecimal(grandScaled, RAB_DECIMAL_SCALE),
+    ),
+  };
+}
+
+/** Hitung `subtotal`, `ppnAmount`, dan `grandTotal` RAB dari item + konfigurasi PPN. */
+export function calculateRabTotals(
+  items: Pick<RabWorkItem, "volume" | "unitPrice">[],
+  config: RabPpnConfig = {},
+): RabTotals {
+  return calculateRabTotalsFromSubtotal(calculateRabTotal(items), config);
 }
 
 /** Number of line items that contain any content. */

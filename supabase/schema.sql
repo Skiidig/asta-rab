@@ -37,7 +37,11 @@ create table if not exists public.rab_documents (
   title      text not null default 'Dokumen RAB'
              constraint rab_documents_title_length_chk check (char_length(title) <= 200),
   date       date,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  ppn_enabled boolean not null default false,
+  ppn_rate    numeric(5, 2) not null default 11.00
+              constraint rab_documents_ppn_rate_check
+              check (ppn_rate >= 0 and ppn_rate <= 100)
 );
 
 create table if not exists public.rab_items (
@@ -85,7 +89,10 @@ create table if not exists public.ahsp_analyses (
               constraint ahsp_analyses_unit_length_chk check (char_length(unit) <= 64),
   description text constraint ahsp_analyses_description_length_chk check (description is null or char_length(description) <= 2000),
   created_at  timestamptz not null default now(),
-  updated_at  timestamptz not null default now()
+  updated_at  timestamptz not null default now(),
+  overhead_profit_percent numeric(5, 2) not null default 0
+    constraint ahsp_analyses_overhead_profit_percent_check
+    check (overhead_profit_percent >= 0 and overhead_profit_percent <= 100)
 );
 
 -- Komponen AHSP. catalog_item_id hanya referensi informatif: ON DELETE SET
@@ -417,11 +424,37 @@ select
   d.title,
   d.date,
   d.created_at,
+  d.ppn_enabled,
+  d.ppn_rate,
   count(i.id)::bigint as item_count,
-  coalesce(sum(i.volume * i.unit_price), 0)::numeric as total
+  coalesce(sum(i.volume * i.unit_price), 0)::numeric as subtotal,
+  case
+    when d.ppn_enabled then
+      round(
+        coalesce(sum(i.volume * i.unit_price), 0)::numeric * d.ppn_rate / 100,
+        2
+      )
+    else 0::numeric
+  end as ppn_amount,
+  case
+    when d.ppn_enabled then
+      coalesce(sum(i.volume * i.unit_price), 0)::numeric
+      + round(
+          coalesce(sum(i.volume * i.unit_price), 0)::numeric * d.ppn_rate / 100,
+          2
+        )
+    else coalesce(sum(i.volume * i.unit_price), 0)::numeric
+  end as total
 from public.rab_documents d
 left join public.rab_items i on i.rab_id = d.id
-group by d.id, d.project_id, d.title, d.date, d.created_at;
+group by
+  d.id,
+  d.project_id,
+  d.title,
+  d.date,
+  d.created_at,
+  d.ppn_enabled,
+  d.ppn_rate;
 
 -- ----------------------------------------------------------------------------
 -- Hak akses tabel & view
