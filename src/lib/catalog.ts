@@ -1,3 +1,4 @@
+import { DB_LIMITS, clampDbText } from "@/lib/db-limits";
 import type { CatalogItem, RabUnit } from "@/types";
 
 /**
@@ -67,9 +68,12 @@ export function catalogCategoryOptions(items: CatalogItem[] = []): string[] {
   return options;
 }
 
-/** Pastikan kategori selalu punya nilai yang bisa disimpan. */
+/** Pastikan kategori selalu punya nilai yang bisa disimpan (maks. 100 karakter, batas DB). */
 export function normalizeCatalogCategory(value: unknown): string {
-  const text = typeof value === "string" ? value.trim() : "";
+  const text = clampDbText(
+    typeof value === "string" ? value.trim() : "",
+    DB_LIMITS.catalogCategory,
+  );
   return text || "Lainnya";
 }
 
@@ -81,8 +85,11 @@ export function normalizeCatalogCategory(value: unknown): string {
  */
 export function catalogItemToWorkItemPreset(item: CatalogItem) {
   return {
-    description: item.name,
-    unit: item.unit,
+    // Nama katalog menjadi `rab_items.description` (maks. 2000) dan satuan
+    // menjadi `rab_items.unit` (maks. 64); potong bila item lama melebihi
+    // batas tersebut agar snapshot tidak ditolak database.
+    description: clampDbText(item.name, DB_LIMITS.itemDescription),
+    unit: clampDbText(item.unit, DB_LIMITS.itemUnit) as RabUnit,
     unitPrice: item.unitPrice,
   };
 }

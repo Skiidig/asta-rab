@@ -22,6 +22,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { DB_LIMITS } from "@/lib/db-limits";
 import { toErrorMessage } from "@/lib/errors";
 import { todayLocalISO } from "@/lib/format";
 import { PROJECT_STATUSES, projectStatusMeta } from "@/lib/status";
@@ -95,6 +96,18 @@ function ProjectForm({
       setError("Nama proyek wajib diisi.");
       return;
     }
+    if (trimmedName.length > DB_LIMITS.projectName) {
+      setError(`Nama proyek maksimal ${DB_LIMITS.projectName} karakter.`);
+      return;
+    }
+    if (client.length > DB_LIMITS.projectClient) {
+      setError(`Nama klien maksimal ${DB_LIMITS.projectClient} karakter.`);
+      return;
+    }
+    if (location.length > DB_LIMITS.projectLocation) {
+      setError(`Lokasi maksimal ${DB_LIMITS.projectLocation} karakter.`);
+      return;
+    }
 
     setSaving(true);
     setError(null);
@@ -136,6 +149,7 @@ function ProjectForm({
             id="project-name"
             name="name"
             value={name}
+            maxLength={DB_LIMITS.projectName}
             onChange={(event) => {
               setName(event.target.value);
               setError(null);
@@ -154,6 +168,7 @@ function ProjectForm({
             id="project-client"
             name="client"
             value={client}
+            maxLength={DB_LIMITS.projectClient}
             onChange={(event) => setClient(event.target.value)}
             placeholder="Nama klien (opsional)"
             disabled={saving}
@@ -166,6 +181,7 @@ function ProjectForm({
             id="project-location"
             name="location"
             value={location}
+            maxLength={DB_LIMITS.projectLocation}
             onChange={(event) => setLocation(event.target.value)}
             placeholder="Kota / kecamatan (opsional)"
             disabled={saving}

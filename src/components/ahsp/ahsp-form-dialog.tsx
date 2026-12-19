@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { DEFAULT_AHSP_CATEGORY, type AhspAnalysisInput } from "@/lib/ahsp";
+import { DB_LIMITS } from "@/lib/db-limits";
 import { toErrorMessage } from "@/lib/errors";
 import { RAB_UNITS } from "@/lib/rab-calc";
 import type { AhspAnalysis, RabUnit } from "@/types";
@@ -91,6 +92,24 @@ function AhspForm({
       setError("Nama pekerjaan wajib diisi.");
       return;
     }
+    // Kategori/satuan berupa Select; panjangnya tetap divalidasi untuk
+    // nilai programatis atau kategori lama dari database.
+    if (trimmedName.length > DB_LIMITS.ahspName) {
+      setError(`Nama pekerjaan maksimal ${DB_LIMITS.ahspName} karakter.`);
+      return;
+    }
+    if (category.length > DB_LIMITS.ahspCategory) {
+      setError(`Kategori maksimal ${DB_LIMITS.ahspCategory} karakter.`);
+      return;
+    }
+    if (unit.length > DB_LIMITS.ahspUnit) {
+      setError(`Satuan maksimal ${DB_LIMITS.ahspUnit} karakter.`);
+      return;
+    }
+    if (description.length > DB_LIMITS.ahspDescription) {
+      setError(`Deskripsi maksimal ${DB_LIMITS.ahspDescription} karakter.`);
+      return;
+    }
 
     setSaving(true);
     setError(null);
@@ -122,6 +141,7 @@ function AhspForm({
             id="ahsp-name"
             name="name"
             value={name}
+            maxLength={DB_LIMITS.ahspName}
             onChange={(event) => {
               setName(event.target.value);
               setError(null);
@@ -184,6 +204,7 @@ function AhspForm({
             id="ahsp-description"
             name="description"
             value={description}
+            maxLength={DB_LIMITS.ahspDescription}
             onChange={(event) => setDescription(event.target.value)}
             placeholder="Lingkup pekerjaan, asumsi, atau catatan metode"
             rows={3}
