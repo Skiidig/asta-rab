@@ -13,6 +13,7 @@ import { useAuth } from "@/components/providers/auth-provider";
 
 import type { CatalogItemInput } from "@/lib/catalog";
 import { toErrorMessage } from "@/lib/errors";
+import { registerSessionCacheReset } from "@/lib/session-caches";
 import {
   createCatalogItemRecord,
   deleteCatalogItemRecord,
@@ -50,6 +51,16 @@ function syncCatalogOwner(userId: string | undefined) {
     if (key !== nextOwner) catalogInFlight.delete(key);
   }
 }
+
+/** Bersihkan cache katalog secara langsung (sign-out / ganti akun). */
+export function resetCatalogCache(): void {
+  activeOwnerId = null;
+  catalogCache.clear();
+  catalogInFlight.clear();
+  notifyCatalogListeners([]);
+}
+
+registerSessionCacheReset(resetCatalogCache);
 
 function notifyCatalogListeners(items: CatalogItem[]) {
   for (const listener of catalogListeners) {

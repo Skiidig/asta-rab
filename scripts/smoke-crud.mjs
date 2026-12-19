@@ -108,6 +108,35 @@ function explainMissingTable(error) {
   return false;
 }
 
+let cleanupTarget = null;
+let cleanupDone = false;
+
+async function runCleanup() {
+  if (cleanupDone || !cleanupTarget?.client || !cleanupTarget.projectId) return;
+  cleanupDone = true;
+  const { client, projectId } = cleanupTarget;
+  try {
+    const removed = await client
+      .from("projects")
+      .delete()
+      .eq("id", projectId)
+      .select("id");
+    if (removed.error) fail("pembersihan proyek uji", removed.error.message);
+    else console.log("  (data uji dibersihkan)");
+
+    const left = await client
+      .from("projects")
+      .select("id")
+      .eq("id", projectId);
+    if (left.error) fail("verifikasi pembersihan proyek", left.error.message);
+    else if (left.data.length !== 0) {
+      fail("verifikasi pembersihan proyek", `${left.data.length} proyek tersisa`);
+    }
+  } catch (error) {
+    fail("pembersihan error tak terduga", error?.message ?? String(error));
+  }
+}
+
 async function main() {
   const stamp = new Date().toISOString();
   const projectName = `${MARK} Proyek ${stamp}`;
@@ -139,6 +168,7 @@ async function main() {
     return finish();
   }
   projectId = projectInsert.data.id;
+  cleanupTarget = { client: supabase, projectId };
   ok("insert project", projectId);
 
   console.log("2) Projects — read back");
@@ -250,6 +280,8 @@ async function main() {
     return finish(null);
   }
   projectId = null;
+  cleanupTarget = null;
+  cleanupDone = true;
 
   const orphanDocs = await supabase.from("rab_documents").select("id").eq("project_id", documentInsert.data.project_id);
   const orphanItems = await supabase.from("rab_items").select("id").eq("rab_id", documentId);
@@ -262,26 +294,31 @@ async function main() {
   return finish();
 }
 
-async function finish(projectIdToClean) {
-  if (projectIdToClean) {
-    const cleanup = await supabase.from("projects").delete().eq("id", projectIdToClean);
-    if (cleanup.error) console.log(`  (pembersihan gagal: ${cleanup.error.message})`);
-    else console.log("  (data uji dibersihkan)");
-  }
+async function finish() {
+  await runCleanup();
 
   console.log(`\nHasil: ${passed} lulus, ${failures.length} gagal`);
   if (failures.length > 0) {
     for (const line of failures) console.log(`  - ${line}`);
-    process.exit(1);
+    return 1;
   }
   console.log("Semua langkah CRUD berhasil.");
-  process.exit(0);
+  return 0;
 }
 
 const randomTag = randomUUID().slice(0, 8);
 console.log(`Smoke test CRUD RAB Mini (${randomTag})\n`);
 
-main().catch((error) => {
-  console.error("Error tak terduga:", error);
-  process.exit(1);
-});
+let exitCode = 0;
+main()
+  .then((code) => {
+    exitCode = typeof code === "number" ? code : 0;
+  })
+  .catch((error) => {
+    console.error("Error tak terduga:", error.message ?? error);
+    exitCode = 1;
+  })
+  .finally(async () => {
+    await runCleanup();
+    process.exit(exitCode);
+  });

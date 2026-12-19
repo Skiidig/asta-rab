@@ -21,14 +21,14 @@ create extension if not exists "pgcrypto";
 
 create table if not exists public.projects (
   id         uuid primary key default gen_random_uuid(),
-  user_id    uuid not null default auth.uid() references auth.users (id) on delete cascade,
   name       text not null constraint projects_name_length_chk check (char_length(name) <= 200),
   client     text constraint projects_client_length_chk check (client is null or char_length(client) <= 200),
   location   text constraint projects_location_length_chk check (location is null or char_length(location) <= 300),
   date       date,
   status     text not null default 'planning'
              check (status in ('active', 'planning', 'completed', 'on-hold')),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  user_id    uuid not null default auth.uid() references auth.users (id) on delete cascade
 );
 
 create table if not exists public.rab_documents (
@@ -41,20 +41,20 @@ create table if not exists public.rab_documents (
 );
 
 create table if not exists public.rab_items (
-  id          uuid primary key default gen_random_uuid(),
-  rab_id      uuid not null references public.rab_documents (id) on delete cascade,
-  description text not null default ''
-              constraint rab_items_description_length_chk check (char_length(description) <= 2000),
-  volume      numeric(18, 6) not null default 1 check (volume >= 0),
-  unit        text not null default 'm2'
-              constraint rab_items_unit_length_chk check (char_length(unit) <= 64),
-  unit_price  numeric(16, 2) not null default 0 check (unit_price >= 0),
+  id              uuid primary key default gen_random_uuid(),
+  rab_id          uuid not null references public.rab_documents (id) on delete cascade,
+  description     text not null default ''
+                  constraint rab_items_description_length_chk check (char_length(description) <= 2000),
+  volume          numeric(18, 6) not null default 1 check (volume >= 0),
+  unit            text not null default 'm2'
+                  constraint rab_items_unit_length_chk check (char_length(unit) <= 64),
+  unit_price      numeric(16, 2) not null default 0 check (unit_price >= 0),
+  created_at      timestamptz not null default now(),
   -- Struktur hasil import Excel (nullable; dokumen lama tetap datar).
   group_name      text constraint rab_items_group_name_length_chk check (group_name is null or char_length(group_name) <= 250),
   subgroup_name   text constraint rab_items_subgroup_name_length_chk check (subgroup_name is null or char_length(subgroup_name) <= 250),
   item_group_name text constraint rab_items_item_group_name_length_chk check (item_group_name is null or char_length(item_group_name) <= 250),
-  sort_order      integer,
-  created_at  timestamptz not null default now()
+  sort_order      integer
 );
 
 -- Katalog harga milik pengguna. Sengaja TIDAK berelasi ke rab_items: harga
@@ -434,6 +434,14 @@ revoke all on table public.price_catalog   from anon;
 revoke all on table public.ahsp_analyses   from anon;
 revoke all on table public.ahsp_components from anon;
 revoke all on public.rab_document_summaries from anon;
+
+revoke all on table public.projects        from authenticated;
+revoke all on table public.rab_documents   from authenticated;
+revoke all on table public.rab_items       from authenticated;
+revoke all on table public.price_catalog   from authenticated;
+revoke all on table public.ahsp_analyses   from authenticated;
+revoke all on table public.ahsp_components from authenticated;
+revoke all on public.rab_document_summaries from authenticated;
 
 grant select, insert, update, delete on table public.projects        to authenticated;
 grant select, insert, update, delete on table public.rab_documents   to authenticated;

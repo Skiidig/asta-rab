@@ -89,6 +89,44 @@ function amount(volume, unitPrice) {
   return Math.round(volume * unitPrice * 100) / 100;
 }
 
+let cleanupTarget = null;
+let cleanupDone = false;
+
+async function runCleanup() {
+  if (cleanupDone || !cleanupTarget?.clientA || !cleanupTarget.projectId) return;
+  cleanupDone = true;
+  const { clientA, projectId } = cleanupTarget;
+  try {
+    const removed = await clientA
+      .from("projects")
+      .delete()
+      .eq("id", projectId)
+      .select("id");
+    if (removed.error) fail("pembersihan proyek uji", removed.error.message);
+    else console.log("  (proyek & dokumen uji dibersihkan)");
+
+    const leftProjects = await clientA
+      .from("projects")
+      .select("id")
+      .eq("id", projectId);
+    if (leftProjects.error) {
+      fail("verifikasi pembersihan proyek", leftProjects.error.message);
+    } else if (leftProjects.data.length !== 0) {
+      fail("verifikasi pembersihan proyek", `${leftProjects.data.length} tersisa`);
+    }
+    const leftDocs = await clientA
+      .from("rab_documents")
+      .select("id")
+      .eq("project_id", projectId);
+    if (leftDocs.error) fail("verifikasi pembersihan dokumen", leftDocs.error.message);
+    else if (leftDocs.data.length !== 0) {
+      fail("verifikasi pembersihan dokumen", `${leftDocs.data.length} tersisa`);
+    }
+  } catch (error) {
+    fail("pembersihan error tak terduga", error?.message ?? String(error));
+  }
+}
+
 async function main() {
   console.log(`Supabase: ${url}`);
   console.log(`A = ${emailA}\nB = ${emailB}\n`);
@@ -107,6 +145,7 @@ async function main() {
     fail("insert proyek", project.error.message);
     return finish();
   }
+  cleanupTarget = { clientA, projectId: project.data.id };
 
   const existing = await clientA
     .from("rab_documents")
@@ -324,26 +363,28 @@ async function main() {
 }
 
 async function finish(cleanup) {
-  if (cleanup?.clientA && cleanup.projectId) {
-    const removed = await cleanup.clientA
-      .from("projects")
-      .delete()
-      .eq("id", cleanup.projectId)
-      .select("id");
-    if (removed.error) console.log(`  (pembersihan gagal: ${removed.error.message})`);
-    else console.log("  (proyek & dokumen uji dibersihkan)");
-  }
+  if (cleanup) cleanupTarget = { ...cleanupTarget, ...cleanup };
+  await runCleanup();
 
   console.log(`\nHasil: ${passed} lulus, ${failures.length} gagal`);
   if (failures.length > 0) {
     for (const line of failures) console.log(`  - ${line}`);
-    process.exit(1);
+    return 1;
   }
   console.log("Import Excel: pembuatan dokumen baru, batch item, dan RLS terverifikasi.");
-  process.exit(0);
+  return 0;
 }
 
-main().catch((error) => {
-  console.error("\nError tak terduga:", error.message ?? error);
-  process.exit(1);
-});
+let exitCode = 0;
+main()
+  .then((code) => {
+    exitCode = typeof code === "number" ? code : 0;
+  })
+  .catch((error) => {
+    console.error("\nError tak terduga:", error.message ?? error);
+    exitCode = 1;
+  })
+  .finally(async () => {
+    await runCleanup();
+    process.exit(exitCode);
+  });

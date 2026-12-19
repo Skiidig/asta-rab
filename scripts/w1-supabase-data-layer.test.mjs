@@ -939,7 +939,7 @@ function structureClient(failId = null) {
     if (failId && call.filters.id === failId) {
       return { data: null, error: { code: "42501", ...LEAKY } };
     }
-    return { data: null, error: null };
+    return { data: [{ id: call.filters.id }], error: null };
   });
 }
 
@@ -1208,7 +1208,10 @@ test("SaveQueue: failed document patch is retained and recovered by retry(docume
   }, {}, { debounceMs: 60_000 });
   t.after(() => queue.clearAll());
 
-  await queue.updateDocument(DOC_A, { title: "Judul", date: "2026-11-22" });
+  await assert.rejects(
+    queue.updateDocument(DOC_A, { title: "Judul", date: "2026-11-22" }),
+    /offline/,
+  );
   assert.deepEqual(queue.snapshot(DOC_A), { phase: "error", message: "offline" });
   assert.equal(queue.getDocumentWriteError(DOC_A), "offline");
 

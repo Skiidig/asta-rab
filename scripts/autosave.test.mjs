@@ -551,7 +551,11 @@ test("page hide retries a retained metadata patch once and keeps it after anothe
   assert.equal(requests.length, 1);
 
   requests[0].request.reject(new Error("offline"));
-  await Promise.all([first, second]);
+  const failedUpdates = await Promise.allSettled([first, second]);
+  assert.deepEqual(
+    failedUpdates.map((result) => result.status),
+    ["rejected", "rejected"],
+  );
   await settledTurn();
   assert.equal(requests.length, 2);
   const latest = { title: "B", date: "2026-11-22" };
@@ -619,8 +623,10 @@ test("duplicate aborts after a metadata failure and succeeds after retry", async
   const duplicateFailure = assert.rejects(data.duplicateDocument(documentId), /offline/);
   await settledTurn();
   const savingLatest = data.updateDocument(documentId, { title: "After" });
+  const savingFailure = assert.rejects(saving, /offline/);
+  const savingLatestFailure = assert.rejects(savingLatest, /offline/);
   first.reject(new Error("offline"));
-  await Promise.all([saving, savingLatest, duplicateFailure]);
+  await Promise.all([savingFailure, savingLatestFailure, duplicateFailure]);
   assert.deepEqual(copies, []);
   assert.equal(writes.length, 1);
 

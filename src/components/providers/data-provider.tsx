@@ -451,6 +451,8 @@ interface DataContextValue {
   retryDocumentSave: (documentId: string) => Promise<void>;
   /** Kirim perubahan tertunda untuk satu dokumen dan tunggu hasilnya. */
   flushDocumentWrites: (documentId: string) => Promise<void>;
+  /** Flush seluruh antrean tulis sebelum keluar; melempar bila masih gagal. */
+  flushAllPendingWrites: () => Promise<void>;
   /** Flush antrean tulis lalu baca snapshot dokumen siap ekspor. */
   getExportSnapshot: (documentId: string) => Promise<RabDocumentDetail | undefined>;
   getComparisonSnapshot: (
@@ -909,6 +911,23 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     [flushAndReadWorkspace],
   );
 
+  const flushAllPendingWrites = useCallback(async () => {
+    const queue = queueRef.current;
+    if (!queue) return;
+
+    for (let round = 0; round < 2; round += 1) {
+      const documentIds = queue.pendingDocumentIds();
+      if (documentIds.length === 0) break;
+      for (const documentId of documentIds) {
+        await queue.flushDocument(documentId);
+      }
+    }
+
+    if (queue.hasUnsavedChanges()) {
+      throw new Error("Masih ada perubahan yang belum tersimpan.");
+    }
+  }, []);
+
   const getExportSnapshot = useCallback(
     async (documentId: string) => {
       if (
@@ -1147,6 +1166,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         throw new Error("Dokumen RAB tidak ditemukan.");
       }
 
+      await deleteDocumentRecord(id);
+
+      // Bersihkan antrean setelah delete dipastikan berhasil agar kegagalan
+      // penghapusan tidak membuang edit yang belum tersimpan.
       queueRef.current?.clearDocument(id);
       saveStateStore.delete(id);
       inFlightItemLoadsRef.current.delete(id);
@@ -1157,7 +1180,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
 
-      await deleteDocumentRecord(id);
       commit((state) => {
         const items = { ...state.items };
         delete items[id];
@@ -1650,6 +1672,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       getDocumentSaveState,
       retryDocumentSave,
       flushDocumentWrites,
+      flushAllPendingWrites,
       getExportSnapshot,
       getComparisonSnapshot,
     }),
@@ -1688,6 +1711,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       getDocumentSaveState,
       retryDocumentSave,
       flushDocumentWrites,
+      flushAllPendingWrites,
       getExportSnapshot,
       getComparisonSnapshot,
     ],

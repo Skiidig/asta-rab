@@ -99,6 +99,87 @@ async function signIn(client, email, password, who) {
   return data.user;
 }
 
+let cleanupTarget = null;
+let cleanupDone = false;
+
+async function runCleanup() {
+  if (cleanupDone || !cleanupTarget?.clientA) return;
+  cleanupDone = true;
+  const { clientA, projectId, catalogId, analysisId } = cleanupTarget;
+  try {
+    if (projectId) {
+      const removed = await clientA
+        .from("projects")
+        .delete()
+        .eq("id", projectId)
+        .select("id");
+      if (removed.error) fail("pembersihan proyek uji", removed.error.message);
+      else console.log("  (proyek/dokumen/item uji dibersihkan)");
+    }
+    if (catalogId) {
+      const removed = await clientA
+        .from("price_catalog")
+        .delete()
+        .eq("id", catalogId);
+      if (removed.error) fail("pembersihan katalog uji", removed.error.message);
+    }
+    if (analysisId) {
+      const removed = await clientA
+        .from("ahsp_analyses")
+        .delete()
+        .eq("id", analysisId)
+        .select("id");
+      if (removed.error) fail("pembersihan analisis uji", removed.error.message);
+    }
+
+    if (projectId) {
+      const left = await clientA
+        .from("projects")
+        .select("id")
+        .eq("id", projectId);
+      if (left.error) fail("verifikasi pembersihan proyek", left.error.message);
+      else if (left.data.length !== 0) {
+        fail("verifikasi pembersihan proyek", `${left.data.length} tersisa`);
+      }
+    }
+    if (catalogId) {
+      const left = await clientA
+        .from("price_catalog")
+        .select("id")
+        .eq("id", catalogId);
+      if (left.error) fail("verifikasi pembersihan katalog", left.error.message);
+      else if (left.data.length !== 0) {
+        fail("verifikasi pembersihan katalog", `${left.data.length} tersisa`);
+      }
+    }
+    if (analysisId) {
+      const leftAnalysis = await clientA
+        .from("ahsp_analyses")
+        .select("id")
+        .eq("id", analysisId);
+      if (leftAnalysis.error) {
+        fail("verifikasi pembersihan analisis", leftAnalysis.error.message);
+      } else if (leftAnalysis.data.length !== 0) {
+        fail("verifikasi pembersihan analisis", `${leftAnalysis.data.length} tersisa`);
+      }
+      const leftComponents = await clientA
+        .from("ahsp_components")
+        .select("id")
+        .eq("analysis_id", analysisId);
+      if (leftComponents.error) {
+        fail("verifikasi pembersihan komponen", leftComponents.error.message);
+      } else if (leftComponents.data.length !== 0) {
+        fail(
+          "verifikasi pembersihan komponen",
+          `${leftComponents.data.length} tersisa`,
+        );
+      }
+    }
+  } catch (error) {
+    fail("pembersihan error tak terduga", error?.message ?? String(error));
+  }
+}
+
 /** Rumus yang sama dengan src/lib/ahsp.ts (bilangan bulat sen). */
 function costCents(coefficient, unitPrice) {
   const micro = BigInt(Math.round(Math.max(0, Number(coefficient)) * 1_000_000));
@@ -155,6 +236,7 @@ async function main() {
     return finish();
   }
   const analysisId = created.data.id;
+  cleanupTarget = { clientA, analysisId };
   if (created.data.user_id !== userA.id) {
     fail("user_id otomatis", `dapat ${created.data.user_id}`);
   } else {
@@ -236,6 +318,7 @@ async function main() {
     fail("insert item katalog", catalogItem.error.message);
     return finish({ clientA, analysisId });
   }
+  cleanupTarget = { ...cleanupTarget, catalogId: catalogItem.data.id };
 
   const fromCatalog = await clientA
     .from("ahsp_components")
@@ -252,9 +335,9 @@ async function main() {
     .single();
   if (fromCatalog.error) {
     fail("insert komponen dari katalog", fromCatalog.error.message);
-  } else {
-    ok("komponen dari katalog dibuat", `Rp${fromCatalog.data.unit_price}`);
+    return finish({ clientA, analysisId });
   }
+  ok("komponen dari katalog dibuat", `Rp${fromCatalog.data.unit_price}`);
 
   const priceChange = await clientA
     .from("price_catalog")
@@ -307,6 +390,7 @@ async function main() {
     fail("insert proyek", project.error.message);
     return finish({ clientA, analysisId });
   }
+  cleanupTarget = { ...cleanupTarget, projectId: project.data.id };
 
   const document = await clientA
     .from("rab_documents")
@@ -458,29 +542,28 @@ async function main() {
 }
 
 async function finish(cleanup) {
-  if (cleanup?.clientA && cleanup.projectId) {
-    const removed = await cleanup.clientA
-      .from("projects")
-      .delete()
-      .eq("id", cleanup.projectId)
-      .select("id");
-    if (removed.error) console.log(`  (pembersihan proyek gagal: ${removed.error.message})`);
-    else console.log("  (proyek/dokumen/item uji dibersihkan)");
-  }
-  if (cleanup?.clientA && cleanup.analysisId) {
-    await cleanup.clientA.from("ahsp_analyses").delete().eq("id", cleanup.analysisId);
-  }
+  if (cleanup) cleanupTarget = { ...cleanupTarget, ...cleanup };
+  await runCleanup();
 
   console.log(`\nHasil: ${passed} lulus, ${failures.length} gagal`);
   if (failures.length > 0) {
     for (const line of failures) console.log(`  - ${line}`);
-    process.exit(1);
+    return 1;
   }
   console.log("AHSP: CRUD, isolasi RLS, dan snapshot harga terverifikasi.");
-  process.exit(0);
+  return 0;
 }
 
-main().catch((error) => {
-  console.error("\nError tak terduga:", error.message ?? error);
-  process.exit(1);
-});
+let exitCode = 0;
+main()
+  .then((code) => {
+    exitCode = typeof code === "number" ? code : 0;
+  })
+  .catch((error) => {
+    console.error("\nError tak terduga:", error.message ?? error);
+    exitCode = 1;
+  })
+  .finally(async () => {
+    await runCleanup();
+    process.exit(exitCode);
+  });

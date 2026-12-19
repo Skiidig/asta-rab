@@ -102,6 +102,58 @@ async function signIn(client, email, password, who) {
   return data.user;
 }
 
+let cleanupTarget = null;
+let cleanupDone = false;
+
+async function runCleanup() {
+  if (cleanupDone || !cleanupTarget?.clientA) return;
+  cleanupDone = true;
+  const { clientA, projectId, catalogIds = [] } = cleanupTarget;
+  try {
+    if (catalogIds.length > 0) {
+      const removedCatalog = await clientA
+        .from("price_catalog")
+        .delete()
+        .in("id", catalogIds);
+      if (removedCatalog.error) {
+        fail("pembersihan katalog uji", removedCatalog.error.message);
+      }
+      const leftCatalog = await clientA
+        .from("price_catalog")
+        .select("id")
+        .in("id", catalogIds);
+      if (leftCatalog.error) {
+        fail("verifikasi pembersihan katalog", leftCatalog.error.message);
+      } else if (leftCatalog.data.length !== 0) {
+        fail("verifikasi pembersihan katalog", `${leftCatalog.data.length} tersisa`);
+      }
+    }
+    if (projectId) {
+      const removedProject = await clientA
+        .from("projects")
+        .delete()
+        .eq("id", projectId)
+        .select("id");
+      if (removedProject.error) {
+        fail("pembersihan proyek uji", removedProject.error.message);
+      } else {
+        console.log("  (data uji proyek/dokumen/item dibersihkan)");
+      }
+      const leftProject = await clientA
+        .from("projects")
+        .select("id")
+        .eq("id", projectId);
+      if (leftProject.error) {
+        fail("verifikasi pembersihan proyek", leftProject.error.message);
+      } else if (leftProject.data.length !== 0) {
+        fail("verifikasi pembersihan proyek", `${leftProject.data.length} tersisa`);
+      }
+    }
+  } catch (error) {
+    fail("pembersihan error tak terduga", error?.message ?? String(error));
+  }
+}
+
 async function main() {
   console.log(`Supabase: ${url}`);
   console.log(`A = ${emailA}\nB = ${emailB}\n`);
@@ -130,7 +182,7 @@ async function main() {
   // ------------------------------------------------------------------------
   const stamp = new Date().toISOString();
   const catalogRows = [
-    { user_id: userA.id, name: `${MARK} Semen 50kg`, category: "Material", unit: "zak", unit_price: 65000 },
+    { name: `${MARK} Semen 50kg`, category: "Material", unit: "zak", unit_price: 65000 },
     { name: `${MARK} Galian Tanah`, category: "Pekerjaan", unit: "m3", unit_price: 95000 },
     { name: `${MARK} Upah Tukang`, category: "Upah", unit: "hari", unit_price: 180000 },
   ];
@@ -145,6 +197,10 @@ async function main() {
     return finish();
   }
   ok("insert 3 item katalog", `${created.data.length} baris`);
+  cleanupTarget = {
+    clientA,
+    catalogIds: created.data.map((row) => row.id),
+  };
 
   const first = created.data.find((row) => row.name.includes("Semen"));
   const second = created.data.find((row) => row.name.includes("Galian"));
@@ -231,6 +287,7 @@ async function main() {
     fail("insert proyek", project.error.message);
     return finish({ clientA, catalogIds: created.data.map((r) => r.id) });
   }
+  cleanupTarget = { ...cleanupTarget, projectId: project.data.id };
 
   const document = await clientA
     .from("rab_documents")
@@ -374,26 +431,28 @@ async function main() {
 }
 
 async function finish(cleanup) {
-  if (cleanup?.clientA && cleanup.projectId) {
-    const removed = await cleanup.clientA
-      .from("projects")
-      .delete()
-      .eq("id", cleanup.projectId)
-      .select("id");
-    if (removed.error) console.log(`  (pembersihan proyek gagal: ${removed.error.message})`);
-    else console.log("  (data uji proyek/dokumen/item dibersihkan)");
-  }
+  if (cleanup) cleanupTarget = { ...cleanupTarget, ...cleanup };
+  await runCleanup();
 
   console.log(`\nHasil: ${passed} lulus, ${failures.length} gagal`);
   if (failures.length > 0) {
     for (const line of failures) console.log(`  - ${line}`);
-    process.exit(1);
+    return 1;
   }
   console.log("Katalog harga, isolasi data, dan snapshot harga terverifikasi.");
-  process.exit(0);
+  return 0;
 }
 
-main().catch((error) => {
-  console.error("\nError tak terduga:", error.message ?? error);
-  process.exit(1);
-});
+let exitCode = 0;
+main()
+  .then((code) => {
+    exitCode = typeof code === "number" ? code : 0;
+  })
+  .catch((error) => {
+    console.error("\nError tak terduga:", error.message ?? error);
+    exitCode = 1;
+  })
+  .finally(async () => {
+    await runCleanup();
+    process.exit(exitCode);
+  });

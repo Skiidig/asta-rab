@@ -705,7 +705,10 @@ export async function updateWorkItemRecord(
     .maybeSingle();
 
   if (error) throw writeError("memperbarui item pekerjaan", error);
-  return data ? mapWorkItemRow(data as RabItemRow) : null;
+  if (!data) {
+    throw new Error("Item pekerjaan tidak ditemukan atau sudah dihapus.");
+  }
+  return mapWorkItemRow(data as RabItemRow);
 }
 
 const STRUCTURE_UPDATE_CHUNK_SIZE = 25;
@@ -735,11 +738,17 @@ export async function updateWorkItemsStructureRecord(
     const chunk = prepared.slice(index, index + STRUCTURE_UPDATE_CHUNK_SIZE);
     await Promise.all(
       chunk.map(async ({ id, columns }) => {
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from("rab_items")
           .update(columns)
-          .eq("id", id);
+          .eq("id", id)
+          .select("id");
         if (error) throw writeError("memperbarui struktur item pekerjaan", error);
+        if (!data || data.length === 0) {
+          throw new Error(
+            "Item pekerjaan tidak ditemukan atau sudah dihapus saat memperbarui struktur.",
+          );
+        }
       }),
     );
   }

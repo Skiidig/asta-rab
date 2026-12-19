@@ -232,6 +232,17 @@ export class SaveQueue {
     );
   }
 
+  /** Dokumen yang masih memiliki perubahan tertunda, gagal, atau sedang dikirim. */
+  pendingDocumentIds(): string[] {
+    const ids = new Set<string>();
+    for (const entry of this.itemWrites.values()) ids.add(entry.documentId);
+    for (const id of this.documentWrites.keys()) ids.add(id);
+    for (const id of this.activeOps.keys()) ids.add(id);
+    for (const id of this.failedOps.keys()) ids.add(id);
+    for (const id of this.retrying.keys()) ids.add(id);
+    return [...ids];
+  }
+
   /* ---------------------------------------------------------------------- */
   /*  Item edits                                                            */
   /* ---------------------------------------------------------------------- */
@@ -290,6 +301,14 @@ export class SaveQueue {
           // Simpan patch yang gagal, dengan nilai terbaru tetap diutamakan.
           entry.patch = { ...sentPatch, ...entry.patch };
           entry.error = messageOf(caught);
+          break;
+        }
+
+        // `null` berarti tidak ada baris yang benar-benar diperbarui
+        // (mis. item sudah terhapus/berpindah). Jangan pernah dianggap sukses.
+        if (updated === null) {
+          entry.patch = { ...sentPatch, ...entry.patch };
+          entry.error = "Item pekerjaan tidak ditemukan atau tidak dapat diperbarui.";
           break;
         }
 
@@ -364,7 +383,15 @@ export class SaveQueue {
 
     await this.flushDocumentWrite(documentId);
 
-    return this.documentWrites.get(documentId)?.result ?? entry.result;
+    const current = this.documentWrites.get(documentId);
+    if (current?.error) {
+      throw new Error(current.error);
+    }
+    if (current && Object.keys(current.patch).length > 0) {
+      throw new Error("Perubahan dokumen belum selesai disimpan.");
+    }
+
+    return current?.result ?? entry.result;
   }
 
   getDocumentWriteError(documentId: string): string | null {

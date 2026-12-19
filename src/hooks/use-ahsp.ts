@@ -16,6 +16,7 @@ import {
 } from "@/lib/supabase/ahsp";
 import type { AhspAnalysisInput, AhspComponentInput } from "@/lib/ahsp";
 import { toErrorMessage } from "@/lib/errors";
+import { registerSessionCacheReset } from "@/lib/session-caches";
 import type { AhspAnalysisDetail, AhspComponent } from "@/types";
 
 export type AhspStatus = "loading" | "ready" | "error";
@@ -91,6 +92,21 @@ function notifyListListeners(items: AhspAnalysisDetail[]) {
     listener(items);
   }
 }
+
+/** Bersihkan seluruh cache AHSP secara langsung (sign-out / ganti akun). */
+export function resetAhspCache(): void {
+  activeOwnerId = null;
+  ahspListCache.clear();
+  ahspListInFlight.clear();
+  ahspItemCache.clear();
+  ahspItemInFlight.clear();
+  notifyListListeners([]);
+  for (const id of [...ahspItemListeners.keys()]) {
+    notifyItemListeners(id, null);
+  }
+}
+
+registerSessionCacheReset(resetAhspCache);
 
 function notifyItemListeners(id: string, item: AhspAnalysisDetail | null) {
   const listeners = ahspItemListeners.get(id);

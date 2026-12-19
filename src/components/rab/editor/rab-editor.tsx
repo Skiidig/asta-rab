@@ -370,7 +370,11 @@ export function RabEditor({ documentId }: { documentId: string }) {
         document={document}
         title={document.title}
         onTitleChange={(title) => {
-          titleWriteRef.current = updateDocument(documentId, { title });
+          const write = updateDocument(documentId, { title });
+          // Kegagalan tetap tercatat di SaveQueue/indikator; hindari
+          // unhandled rejection saat judul diedit langsung di header.
+          void write.catch(() => {});
+          titleWriteRef.current = write;
         }}
         onDuplicate={() => {
           void (async () => {

@@ -12,6 +12,8 @@ import type { ProjectStatus, RabUnit } from "@/types";
 
 export const LEGACY_STORAGE_KEY = "rab-mini:data:v1";
 export const MIGRATION_MARKER_KEY = "rab-mini:supabase-migration:v1";
+/** Mengikat snapshot lokal lama ke akun pertama yang melihatnya. */
+export const LEGACY_OWNER_KEY = "rab-mini:data:v1:owner";
 
 function migrationMarkerKey(userId?: string): string {
   const trimmed = userId?.trim();
@@ -191,15 +193,32 @@ export function countLegacySnapshot(snapshot: LegacySnapshot): LegacyMigrationSu
 }
 
 /** Hapus snapshot lokal lama setelah migrasi berhasil. */
+/** Hapus snapshot lokal lama setelah migrasi berhasil. */
 export function clearLegacySnapshot(): boolean {
   if (typeof window === "undefined") return false;
 
+  let cleared = false;
   try {
     window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-    return true;
+    cleared = window.localStorage.getItem(LEGACY_STORAGE_KEY) === null;
   } catch {
-    return false;
+    cleared = false;
   }
+  if (!cleared) {
+    // Fallback bila removeItem gagal: timpa dengan JSON yang dianggap absen.
+    try {
+      window.localStorage.setItem(LEGACY_STORAGE_KEY, "null");
+      cleared = window.localStorage.getItem(LEGACY_STORAGE_KEY) === "null";
+    } catch {
+      cleared = false;
+    }
+  }
+  try {
+    window.localStorage.removeItem(LEGACY_OWNER_KEY);
+  } catch {
+    // Abaikan; snapshot utama sudah dianggap bersih.
+  }
+  return cleared;
 }
 
 /** Summary for the dashboard banner, or `null` when there is nothing to do. */
@@ -212,8 +231,19 @@ export function getLegacyMigrationSummary(
   const snapshot = readLegacySnapshot();
   if (!snapshot) return null;
 
+  const owner = readStorage(LEGACY_OWNER_KEY)?.trim() || null;
+  if (owner && owner !== userId) return null;
+
   const summary = countLegacySnapshot(snapshot);
   if (summary.projectCount === 0 && summary.documentCount === 0) return null;
+
+  if (userId && !owner && typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(LEGACY_OWNER_KEY, userId);
+    } catch {
+      // Bila storage penuh, banner tetap ditampilkan untuk akun saat ini.
+    }
+  }
 
   return summary;
 }
@@ -221,6 +251,9 @@ export function getLegacyMigrationSummary(
 /**
  * Catat migrasi selesai untuk akun terkait dan bersihkan `LEGACY_STORAGE_KEY`
  * agar akun lain pada browser bersama tidak melihat/mengimpor data lokal lama.
+ *
+ * Snapshot selalu dibersihkan setelah migrasi DB berhasil, termasuk ketika
+ * penulisan penanda gagal, sehingga migrasi tidak dapat terulang ganda.
  */
 export function markLegacyMigrationComplete(
   summary: LegacyMigrationSummary,
@@ -228,6 +261,7 @@ export function markLegacyMigrationComplete(
 ): boolean {
   if (typeof window === "undefined") return false;
 
+  let markerSaved = false;
   try {
     window.localStorage.setItem(
       migrationMarkerKey(userId),
@@ -238,9 +272,11 @@ export function markLegacyMigrationComplete(
         ...summary,
       }),
     );
-    clearLegacySnapshot();
-    return true;
+    markerSaved = true;
   } catch {
-    return false;
+    markerSaved = false;
   }
+
+  clearLegacySnapshot();
+  return markerSaved;
 }

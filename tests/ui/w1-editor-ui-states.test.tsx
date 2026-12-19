@@ -141,6 +141,7 @@ function makeData(overrides: Partial<DataValue> = {}): DataValue {
     getDocumentSaveState: () => ({ phase: "saved" }),
     retryDocumentSave: vi.fn().mockResolvedValue(undefined),
     flushDocumentWrites: vi.fn().mockResolvedValue(undefined),
+    flushAllPendingWrites: vi.fn().mockResolvedValue(undefined),
     getExportSnapshot: vi.fn().mockResolvedValue(undefined),
     getComparisonSnapshot: vi.fn().mockResolvedValue([undefined, undefined]),
     ...overrides,

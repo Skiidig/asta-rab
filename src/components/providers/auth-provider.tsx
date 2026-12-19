@@ -16,6 +16,7 @@ import {
   resolveDisplayName,
   type CompanyProfile,
 } from "@/lib/profile";
+import { clearSessionCaches } from "@/lib/session-caches";
 import { getSupabaseClient } from "@/lib/supabase/client";
 
 export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
@@ -64,12 +65,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | undefined;
+    let observedUserId: string | null = null;
 
     try {
       const supabase = getSupabaseClient();
 
       const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
         if (!active) return;
+        const nextUserId = nextSession?.user?.id ?? null;
+        if (observedUserId !== null && observedUserId !== nextUserId) {
+          clearSessionCaches();
+        }
+        observedUserId = nextUserId;
         setSession(nextSession);
         setStatus(nextSession ? "authenticated" : "unauthenticated");
       });
@@ -138,8 +145,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await supabase.auth.signOut({ scope: "local" }).catch(() => {});
         throw new Error(authErrorMessage(error));
       }
+      clearSessionCaches();
     } catch (caught) {
       await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+      clearSessionCaches();
       throw caught instanceof Error
         ? caught
         : new Error(authErrorMessage(caught));
