@@ -42,7 +42,10 @@ export function calculateRabTotal(items: Pick<RabWorkItem, "volume" | "unitPrice
 
 /** Number of line items that contain any content. */
 export function countFilledItems(items: RabWorkItem[]) {
-  return items.filter((item) => item.description.trim().length > 0).length;
+  return items.filter(
+    (item) =>
+      typeof item.description === "string" && item.description.trim().length > 0,
+  ).length;
 }
 
 /**
@@ -51,7 +54,8 @@ export function countFilledItems(items: RabWorkItem[]) {
  */
 export function sanitizeNumber(value: number) {
   if (!Number.isFinite(value) || value < 0) return 0;
-  return value;
+  // Normalize -0 to +0 so amounts and displays never show "-0".
+  return value === 0 ? 0 : value;
 }
 
 /**
@@ -119,5 +123,7 @@ const numberInputFormatter = new Intl.NumberFormat("id-ID", {
 /** Format a number the way Indonesian users write it: `1.500`, `2,5`. */
 export function formatNumberInput(value: number) {
   if (!Number.isFinite(value)) return "";
-  return numberInputFormatter.format(value);
+  const formatted = numberInputFormatter.format(value);
+  // Negative values that round to zero (including -0) display as "0".
+  return formatted === "-0" ? "0" : formatted;
 }

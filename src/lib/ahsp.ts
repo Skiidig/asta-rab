@@ -82,7 +82,8 @@ export const MAX_AHSP_UNIT_PRICE = 99_999_999_999_999;
 export function normalizeNonNegative(value: unknown): number {
   const parsed = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(parsed) || parsed < 0) return 0;
-  return parsed;
+  // Normalize -0 to +0 so downstream scaling and displays stay clean.
+  return parsed === 0 ? 0 : parsed;
 }
 
 /** Koefisien non-negatif yang aman untuk `numeric(18, 6)`. */
@@ -95,6 +96,52 @@ export function clampUnitPrice(value: unknown): number {
   return Math.min(normalizeNonNegative(value), MAX_AHSP_UNIT_PRICE);
 }
 
+const TEN = BigInt(10);
+
+function pow10(exponent: number): bigint {
+  let result = BigInt(1);
+  for (let i = 0; i < exponent; i += 1) result *= TEN;
+  return result;
+}
+
+/**
+ * Skalakan nilai non-negatif ke bilangan bulat `value × scale`, dibulatkan
+ * setengah ke atas, dari representasi desimal terpendeknya (`String(value)`).
+ *
+ * Memakai string desimal — bukan `Math.round(value * scale)` float — karena
+ * perkalian float merusak batas setengah sen: `1.005 * 100 ===
+ * 100.49999999999999` akan membulatkan ke 100 sen, padahal desimal `1.005`
+ * harus menjadi 101. Di atas 2^53 hasil float juga kehilangan digit bulat
+ * (mis. mikro untuk 999999999998.5). `String(value)` adalah representasi
+ * terpendek yang round-trip, jadi digit desimal aslinya tetap utuh di sini.
+ * Pemanggil hanya meneruskan nilai ternormalisasi (`>= 0`, sudah dijepit
+ * di bawah `maxValue`), jadi bentuk eksponen hanya muncul untuk nilai
+ * yang sangat kecil (mis. `1e-7`, `5e-324`).
+ */
+function decimalToScaledInteger(value: number, scale: number): bigint {
+  const text = String(value);
+  const negative = text.startsWith("-");
+  const unsigned = negative ? text.slice(1) : text;
+  const [mantissa, exponentText] = unsigned.split(/[eE]/);
+  const exponent = exponentText === undefined ? 0 : Number(exponentText);
+  const [integerPart, fractionPart = ""] = mantissa.split(".");
+  const digits = (integerPart + fractionPart).replace(/^0+(?=\d)/, "");
+
+  const scaledDigits = BigInt(digits) * BigInt(scale);
+  const shift = exponent - fractionPart.length;
+
+  let magnitude: bigint;
+  if (shift >= 0) {
+    magnitude = scaledDigits * pow10(shift);
+  } else {
+    const divisor = pow10(-shift);
+    const quotient = scaledDigits / divisor;
+    const remainder = scaledDigits % divisor;
+    magnitude = remainder * TWO >= divisor ? quotient + BigInt(1) : quotient;
+  }
+  return negative ? -magnitude : magnitude;
+}
+
 function toScaled(value: number, scale: number, maxValue: number): bigint {
   const normalized = normalizeNonNegative(value);
   if (normalized >= maxValue) {
@@ -102,12 +149,7 @@ function toScaled(value: number, scale: number, maxValue: number): bigint {
     // terpengaruh pembulatan floating point di atas 2^53).
     return BigInt(maxValue) * BigInt(scale);
   }
-  const scaled = Math.round(normalized * scale);
-  if (!Number.isFinite(scaled)) {
-    // Angka ekstrem tidak boleh melempar RangeError dari BigInt.
-    return BigInt(maxValue) * BigInt(scale);
-  }
-  return BigInt(scaled);
+  return decimalToScaledInteger(normalized, scale);
 }
 
 /** Koefisien → bilangan bulat mikro (× 1e6). */

@@ -17,14 +17,36 @@ const displayFormatters = Array.from({ length: 7 }, (_, digits) =>
 /** Pembulatan tampilan ringkas (maks. 6 desimal). Bukan untuk mode edit. */
 export function cleanNumber(value: number, digits = 6): number {
   if (!Number.isFinite(value)) return 0;
-  return Number(value.toFixed(digits));
+  const cleaned = Number(value.toFixed(digits));
+  // Values that clean to zero keep no sign (never -0).
+  return cleaned === 0 ? 0 : cleaned;
 }
 
 /** Perluas notasi eksponen menjadi desimal tanpa kehilangan presisi. */
 function decimalString(value: number): string {
   const text = String(value);
   if (!/e/i.test(text)) return text;
-  return value.toFixed(20).replace(/\.?0+$/, "");
+
+  // Perluas eksponen secara manual dari digit mantissa: `toFixed(20)`
+  // kembali ke bentuk eksponen untuk |value| >= 1e21 dan memotong nilai
+  // di bawah 1e-20 sampai 0, jadi tidak cukup untuk round-trip penuh.
+  const negative = text.startsWith("-");
+  const unsigned = negative ? text.slice(1) : text;
+  const [mantissa, exponentText] = unsigned.split(/[eE]/);
+  const exponent = Number(exponentText);
+  const [integerPart, fractionPart = ""] = mantissa.split(".");
+  const digits = integerPart + fractionPart;
+  const point = integerPart.length + exponent;
+
+  let expanded: string;
+  if (point <= 0) {
+    expanded = `0.${"0".repeat(-point)}${digits}`;
+  } else if (point >= digits.length) {
+    expanded = `${digits}${"0".repeat(point - digits.length)}`;
+  } else {
+    expanded = `${digits.slice(0, point)}.${digits.slice(point)}`;
+  }
+  return negative ? `-${expanded}` : expanded;
 }
 
 /**
@@ -84,12 +106,14 @@ export function formatVolumeForDisplay(
   unitPrice: number,
   amount: number,
 ): string {
-  const safe = Number.isFinite(volume) ? volume : 0;
+  const rawSafe = Number.isFinite(volume) ? volume : 0;
+  const safe = rawSafe === 0 ? 0 : rawSafe;
   if (Number.isInteger(safe)) return displayFormatters[0].format(safe);
 
   if (unitPrice > 0) {
     for (let digits = 1; digits <= 6; digits += 1) {
-      const rounded = Number(safe.toFixed(digits));
+      const roundedValue = Number(safe.toFixed(digits));
+      const rounded = roundedValue === 0 ? 0 : roundedValue;
       // Toleransi setengah sen: nilai yang ditampilkan tetap membulat ke
       // jumlah harga yang sama pada dua desimal.
       if (Math.abs(rounded * unitPrice - amount) <= 0.005) {
