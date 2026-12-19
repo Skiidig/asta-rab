@@ -195,7 +195,7 @@ export function buildRabPdfData(detail: RabDocumentDetail): RabPdfData {
       });
       if (row.depth === 0) {
         groupTotals.push({
-          label: row.label.replace(/^Total\s+/, ""),
+          label: clampText(row.label.replace(/^Total\s+/, ""), MAX_HEADER_TEXT),
           amount: row.amount,
         });
       }
@@ -391,7 +391,12 @@ function drawDocumentHeader(
     },
     {
       label: "TANGGAL",
-      value: formatDate(detail.date || detail.createdAt),
+      // Both empty: formatDate("") throws on Invalid Date, so render the
+      // same em dash used by the other empty header cells.
+      value:
+        detail.date || detail.createdAt
+          ? formatDate(detail.date || detail.createdAt)
+          : "—",
       x: rightX,
       align: "right",
     },
@@ -665,8 +670,9 @@ function drawSignatureBlock(
 
     doc.setFontSize(7.5);
     doc.setTextColor(MUTED.r, MUTED.g, MUTED.b);
+    const prepared = preparedBy?.trim();
     const caption =
-      index === 0 && preparedBy ? preparedBy : "(nama & jabatan)";
+      index === 0 && prepared ? prepared : "(nama & jabatan)";
     const lines = doc.splitTextToSize(caption, columnWidth - 24);
     doc.text(lines, centerX, lineY + 11, { align: "center" });
     doc.setFontSize(8.5);
@@ -906,6 +912,9 @@ export function estimatePdfRowHeight(doc: PdfDocument, row: RabPdfRow): number {
  *   diperlakukan sebagai satu blok, sehingga subtotal tidak membuka halaman
  *   sendirian dan tidak terpisah dari angkanya.
  * - Satu baris tidak pernah dibelah dua halaman (`rowPageBreak: "avoid"`).
+ * - Bila blok pertama sekalipun tidak muat di `firstStartY` (mis. sangat dekat
+ *   dasar halaman), blok itu ditunda ke halaman baru: hasil berupa chunk
+ *   kosong di depan, yang dilewati penyusun dokumen.
  */
 export function paginatePdfRows(
   doc: PdfDocument,
@@ -941,6 +950,7 @@ export function paginatePdfRows(
 
   const chunks: RabPdfRow[][] = [];
   let current: RabPdfRow[] = [];
+  const freshPageTopY = CONTINUATION_TOP + HEAD_ROW_HEIGHT;
   let y = firstStartY + HEAD_ROW_HEIGHT;
 
   for (let index = 0; index < blocks.length; index += 1) {
@@ -958,10 +968,15 @@ export function paginatePdfRows(
       if (look < blocks.length) required += blocks[look].height;
     }
 
-    if (current.length > 0 && y + required > pageBottom) {
+    // Break before this block when it does not fit. The fresh-page-top guard
+    // prevents an endless defer of a block taller than a page, and also
+    // covers an extreme firstStartY: with an empty current chunk the first
+    // block defers to a fresh page (leading empty chunk) instead of
+    // stranding its heading at the bottom of the current page.
+    if (y + required > pageBottom && y > freshPageTopY) {
       chunks.push(current);
       current = [];
-      y = CONTINUATION_TOP + HEAD_ROW_HEIGHT;
+      y = freshPageTopY;
     }
 
     current.push(...block.rows);
@@ -1025,11 +1040,21 @@ export async function buildRabPdf(
   const chunks = paginatePdfRows(doc, data.rows, tableStartY);
   let tableEndY = tableStartY;
 
-  chunks.forEach((chunk, index) => {
-    if (index > 0) doc.addPage();
+  // paginatePdfRows dapat memimpin dengan chunk kosong bila blok pertama
+  // harus ditunda ke halaman baru (firstStartY ekstrem). Chunk kosong itu
+  // dilewati dan chunk nyata pertama dimulai di halaman baru; bila semua
+  // chunk kosong (baris kosong), perilaku lama dipertahankan apa adanya.
+  const firstChunkDeferred = chunks.length > 1 && chunks[0].length === 0;
+  const renderableChunks = chunks.filter((chunk) => chunk.length > 0);
+  const effectiveChunks = renderableChunks.length > 0 ? renderableChunks : chunks;
+
+  effectiveChunks.forEach((chunk, index) => {
+    if (index > 0 || (index === 0 && firstChunkDeferred)) doc.addPage();
+    const chunkStartY =
+      index === 0 && !firstChunkDeferred ? tableStartY : CONTINUATION_TOP;
 
     autoTable(doc, {
-      startY: index === 0 ? tableStartY : CONTINUATION_TOP,
+      startY: chunkStartY,
       margin: {
         left: MARGIN.left,
         right: MARGIN.right,
@@ -1080,7 +1105,7 @@ export async function buildRabPdf(
     });
 
     const state = doc as unknown as { lastAutoTable?: { finalY: number } };
-    tableEndY = state.lastAutoTable?.finalY ?? tableStartY;
+    tableEndY = state.lastAutoTable?.finalY ?? chunkStartY;
   });
 
   let y = tableEndY + 20;
