@@ -60,6 +60,8 @@ export interface DuplicateDocumentInput {
   projectId: string;
   title: string;
   date: string;
+  ppnEnabled?: boolean;
+  ppnRate?: number;
 }
 
 export interface DuplicateOperations {
@@ -119,7 +121,10 @@ export class DuplicateDocumentError extends Error {
  * salinan agar pengguna bisa menanganinya — dokumen asal tidak pernah diubah.
  */
 export async function executeDuplicate(
-  source: Pick<RabDocument, "title" | "projectId" | "date">,
+  source: Pick<
+    RabDocument,
+    "title" | "projectId" | "date" | "ppnEnabled" | "ppnRate"
+  >,
   title: string,
   items: RabWorkItem[],
   operations: DuplicateOperations,
@@ -129,6 +134,10 @@ export async function executeDuplicate(
     projectId: source.projectId,
     title: title.trim() || duplicateTitle(source.title),
     date: source.date,
+    ...(source.ppnEnabled !== undefined
+      ? { ppnEnabled: source.ppnEnabled }
+      : {}),
+    ...(source.ppnRate !== undefined ? { ppnRate: source.ppnRate } : {}),
   });
 
   const payload = buildDuplicateItems(items);

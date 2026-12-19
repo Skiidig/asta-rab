@@ -1,4 +1,10 @@
-import { calculateRabTotal, sanitizeNumber } from "@/lib/rab-calc";
+import {
+  DEFAULT_PPN_RATE,
+  calculateRabTotals,
+  calculateRabTotalsFromSubtotal,
+  normalizePercent,
+  sanitizeNumber,
+} from "@/lib/rab-calc";
 import { fetchAllPages, type PageResponse } from "./paginate";
 import { normalizeProjectStatus } from "@/lib/status";
 import type {
@@ -33,10 +39,14 @@ export interface RabDocumentRow {
   title: string;
   date: string | null;
   created_at: string;
+  ppn_enabled?: boolean | null;
+  ppn_rate?: number | string | null;
 }
 
 export interface RabDocumentSummaryRow extends RabDocumentRow {
   item_count: number | string;
+  subtotal?: number | string | null;
+  ppn_amount?: number | string | null;
   total: number | string;
 }
 
@@ -104,7 +114,7 @@ export function mapProjectRow(row: ProjectRow): Project {
 }
 
 export function mapDocumentRow(row: RabDocumentRow): RabDocument {
-  return {
+  const document: RabDocument = {
     id: row.id,
     number: documentNumber(row.created_at, row.id),
     title: asText(row.title) || "Dokumen RAB",
@@ -115,14 +125,36 @@ export function mapDocumentRow(row: RabDocumentRow): RabDocument {
     itemCount: 0,
     createdAt: row.created_at,
   };
+
+  // Dokumen lama (kolom PPN belum ada / nonaktif tarif default) tetap
+  // menghasilkan bentuk objek yang persis sama seperti sebelumnya.
+  if (row.ppn_enabled === true) {
+    document.ppnEnabled = true;
+    document.ppnRate = normalizePercent(
+      row.ppn_rate ?? DEFAULT_PPN_RATE,
+      DEFAULT_PPN_RATE,
+    );
+  } else if (row.ppn_rate !== null && row.ppn_rate !== undefined) {
+    const ppnRate = normalizePercent(row.ppn_rate, DEFAULT_PPN_RATE);
+    if (ppnRate !== DEFAULT_PPN_RATE) document.ppnRate = ppnRate;
+  }
+
+  return document;
 }
 
 export function mapDocumentSummaryRow(row: RabDocumentSummaryRow): RabDocument {
-  return {
+  const summary: RabDocument = {
     ...mapDocumentRow(row),
     itemCount: Math.trunc(asNonNegativeNumber(row.item_count)),
     total: asNonNegativeNumber(row.total),
   };
+
+  if (row.ppn_enabled === true) {
+    summary.subtotal = asNonNegativeNumber(row.subtotal);
+    summary.ppnAmount = asNonNegativeNumber(row.ppn_amount);
+  }
+
+  return summary;
 }
 
 export function mapWorkItemRow(row: RabItemRow): RabWorkItem {
@@ -191,16 +223,37 @@ export function recomputeWorkspace(workspace: WorkspaceData): WorkspaceData {
     .map((document) => {
       const loadedItems = workspace.items[document.id];
       const hasLoadedItems = Array.isArray(loadedItems);
-      return {
+      const projectName = projectById.get(document.projectId)?.name ?? "";
+
+      if (!hasLoadedItems) {
+        return {
+          ...document,
+          projectName,
+          total: sanitizeNumber(document.total),
+          itemCount: Math.max(0, Math.trunc(sanitizeNumber(document.itemCount))),
+        };
+      }
+
+      const totals = calculateRabTotals(loadedItems, {
+        ppnEnabled: document.ppnEnabled === true,
+        ppnRate: document.ppnRate,
+      });
+      const next: RabDocument = {
         ...document,
-        projectName: projectById.get(document.projectId)?.name ?? "",
-        total: hasLoadedItems
-          ? calculateRabTotal(loadedItems)
-          : sanitizeNumber(document.total),
-        itemCount: hasLoadedItems
-          ? loadedItems.length
-          : Math.max(0, Math.trunc(sanitizeNumber(document.itemCount))),
+        projectName,
+        total: totals.grandTotal,
+        itemCount: loadedItems.length,
       };
+
+      if (document.ppnEnabled === true) {
+        next.subtotal = totals.subtotal;
+        next.ppnAmount = totals.ppnAmount;
+      } else {
+        delete next.subtotal;
+        delete next.ppnAmount;
+      }
+
+      return next;
     })
     .sort(
       (a, b) =>
@@ -263,8 +316,17 @@ function isMissingSummaryViewError(error: SupabaseErrorLike | null): boolean {
   if (code && MISSING_SUMMARY_VIEW_CODES.has(code)) return true;
 
   const raw = `${error?.message ?? ""} ${error?.details ?? ""}`;
-  return (
+  if (
     /rab_document_summaries/i.test(raw) &&
+    /does not exist|could not find|schema cache/i.test(raw)
+  ) {
+    return true;
+  }
+
+  // View lama belum memiliki kolom PPN (migrasi 0009); fallback ke tabel.
+  return (
+    /\bcolumn\b/i.test(raw) &&
+    /\b(ppn_enabled|ppn_rate|subtotal|ppn_amount|item_count|total)\b/i.test(raw) &&
     /does not exist|could not find|schema cache/i.test(raw)
   );
 }
@@ -279,7 +341,9 @@ async function fetchDocumentSummaries(): Promise<RabDocument[]> {
   ): Promise<PageResponse<RabDocumentSummaryRow>> => {
     const { data, error } = await supabase
       .from("rab_document_summaries")
-      .select("id, project_id, title, date, created_at, item_count, total")
+      .select(
+        "id, project_id, title, date, created_at, ppn_enabled, ppn_rate, item_count, subtotal, ppn_amount, total",
+      )
       .order("created_at", { ascending: false })
       .order("id", { ascending: true })
       .range(from, to);
@@ -344,11 +408,27 @@ async function fetchDocumentSummaries(): Promise<RabDocument[]> {
     totals.set(row.rab_id, (totals.get(row.rab_id) ?? 0) + amount);
   }
 
-  return documentRows.map((row) => ({
-    ...mapDocumentRow(row),
-    itemCount: counts.get(row.id) ?? 0,
-    total: totals.get(row.id) ?? 0,
-  }));
+  return documentRows.map((row) => {
+    const base = mapDocumentRow(row);
+    const subtotal = totals.get(row.id) ?? 0;
+    const ppnEnabled = row.ppn_enabled === true;
+    const totalsForDocument = calculateRabTotalsFromSubtotal(subtotal, {
+      ppnEnabled,
+      ppnRate: base.ppnRate ?? DEFAULT_PPN_RATE,
+    });
+    const summary: RabDocument = {
+      ...base,
+      itemCount: counts.get(row.id) ?? 0,
+      total: totalsForDocument.grandTotal,
+    };
+
+    if (ppnEnabled) {
+      summary.subtotal = totalsForDocument.subtotal;
+      summary.ppnAmount = totalsForDocument.ppnAmount;
+    }
+
+    return summary;
+  });
 }
 
 /**
@@ -480,12 +560,16 @@ export interface DocumentWrite {
   projectId: string;
   title: string;
   date: string;
+  ppnEnabled?: boolean;
+  ppnRate?: number;
 }
 
 export interface DocumentPatch {
   projectId?: string;
   title?: string;
   date?: string;
+  ppnEnabled?: boolean;
+  ppnRate?: number;
 }
 
 export async function createDocumentRecord(
@@ -498,6 +582,12 @@ export async function createDocumentRecord(
       project_id: input.projectId,
       title: input.title.trim() || "Dokumen RAB Baru",
       date: normalizeDate(input.date),
+      ...(input.ppnEnabled !== undefined
+        ? { ppn_enabled: input.ppnEnabled }
+        : {}),
+      ...(input.ppnRate !== undefined
+        ? { ppn_rate: normalizePercent(input.ppnRate, DEFAULT_PPN_RATE) }
+        : {}),
     })
     .select("*")
     .single();
@@ -521,6 +611,12 @@ export async function updateDocumentRecord(
     columns.title = patch.title.trim() || "Dokumen RAB";
   }
   if (patch.date !== undefined) columns.date = normalizeDate(patch.date);
+  if (patch.ppnEnabled !== undefined) {
+    columns.ppn_enabled = patch.ppnEnabled;
+  }
+  if (patch.ppnRate !== undefined) {
+    columns.ppn_rate = normalizePercent(patch.ppnRate, DEFAULT_PPN_RATE);
+  }
 
   if (Object.keys(columns).length === 0) {
     throw new Error("Tidak ada perubahan dokumen yang dikirim.");
