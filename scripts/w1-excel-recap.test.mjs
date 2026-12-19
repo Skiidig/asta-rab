@@ -868,7 +868,9 @@ test("injection: group/subgroup/item-group, description, and unit payloads in me
 
   const headingRows = display.filter((row) => row.kind === "heading");
   assert.equal(rab.getCell(headingRows[0].excelRow, 1).value, "'=GRUP");
-  assert.equal(rab.getCell(headingRows[1].excelRow, 1).value, "' +sub");
+  // effectiveHierarchyPath trims surrounding whitespace on hierarchy labels,
+  // so " +sub" normalizes to "+sub" and is still neutralized with a leading "'".
+  assert.equal(rab.getCell(headingRows[1].excelRow, 1).value, "'+sub");
   assert.equal(rab.getCell(headingRows[2].excelRow, 1).value, "'-ig");
 
   const itemRow = display.find((row) => row.kind === "item");
