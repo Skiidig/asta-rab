@@ -51,8 +51,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { formatIDRMoney } from "@/lib/format";
-import { calculateItemAmount, RAB_UNITS } from "@/lib/rab-calc";
+import { formatIDRMoney, formatPercentLabel } from "@/lib/format";
+import {
+  calculateItemAmount,
+  calculateRabTotalsFromSubtotal,
+  DEFAULT_PPN_RATE,
+  normalizePercent,
+  RAB_UNITS,
+} from "@/lib/rab-calc";
 import { formatVolumeForDisplay } from "@/lib/volume-format";
 import {
   buildDisplayRows,
@@ -760,6 +766,8 @@ export function WorkItemsTable({
   items,
   displayRows: providedDisplayRows,
   total,
+  ppnEnabled,
+  ppnRate,
   onChangeItem,
   onRemoveItem,
   onAddItem,
@@ -777,7 +785,12 @@ export function WorkItemsTable({
   items: RabWorkItem[];
   /** Baris tampilan terkomputasi bersama agar tidak membangun hierarki ganda. */
   displayRows?: DisplayRow[];
+  /** Subtotal pra-PPN dari item dokumen (sumber yang sama dengan tabel). */
   total: number;
+  /** true bila PPN diterapkan pada footer; absen berarti nonaktif. */
+  ppnEnabled?: boolean;
+  /** Tarif PPN 0..100; absen berarti default 11%. */
+  ppnRate?: number;
   onChangeItem: (id: string, patch: Partial<RabWorkItem>) => void;
   onRemoveItem: (id: string) => void;
   /** `context` diisi saat tombol "+" pada heading diklik. */
@@ -845,6 +858,17 @@ export function WorkItemsTable({
   const previousItemIdsRef = useRef<Set<string> | null>(null);
   const focusRafRef = useRef<number | null>(null);
   const itemIds = useMemo(() => items.map((item) => item.id), [items]);
+  const showPpn = ppnEnabled === true;
+  const ppnTotals = useMemo(
+    () =>
+      showPpn
+        ? calculateRabTotalsFromSubtotal(total, { ppnEnabled: true, ppnRate })
+        : null,
+    [showPpn, total, ppnRate],
+  );
+  const ppnRateLabel = formatPercentLabel(
+    normalizePercent(ppnRate ?? DEFAULT_PPN_RATE, DEFAULT_PPN_RATE),
+  );
 
   const cancelPendingFocus = useCallback(() => {
     if (focusRafRef.current !== null) {
@@ -1900,15 +1924,47 @@ export function WorkItemsTable({
             )}
           </tbody>
           <tfoot>
-            <tr className="border-t-2 border-border bg-primary-soft/60">
-              <td colSpan={5} className={cn("px-3 py-3 text-right text-sm font-semibold text-foreground", STICKY_FOOT_CELL)}>
-                Grand Total
-              </td>
-              <td className={cn("px-3 py-3 text-right text-sm font-semibold tracking-tight whitespace-nowrap text-primary tabular-nums", STICKY_FOOT_CELL)}>
-                {formatIDRMoney(total)}
-              </td>
-              <td className={STICKY_FOOT_CELL} />
-            </tr>
+            {showPpn && ppnTotals ? (
+              <>
+                <tr className="border-t border-border bg-primary-soft/40">
+                  <td colSpan={5} className="px-3 py-2.5 text-right text-[13px] text-muted-foreground">
+                    Subtotal
+                  </td>
+                  <td className="px-3 py-2.5 text-right text-[13px] font-medium whitespace-nowrap text-foreground tabular-nums">
+                    {formatIDRMoney(ppnTotals.subtotal)}
+                  </td>
+                  <td />
+                </tr>
+                <tr className="border-t border-border/70 bg-primary-soft/40">
+                  <td colSpan={5} className="px-3 py-2.5 text-right text-[13px] text-muted-foreground">
+                    PPN ({ppnRateLabel})
+                  </td>
+                  <td className="px-3 py-2.5 text-right text-[13px] font-medium whitespace-nowrap text-foreground tabular-nums">
+                    {formatIDRMoney(ppnTotals.ppnAmount)}
+                  </td>
+                  <td />
+                </tr>
+                <tr className="border-t-2 border-border bg-primary-soft/60">
+                  <td colSpan={5} className={cn("px-3 py-3 text-right text-sm font-semibold text-foreground", STICKY_FOOT_CELL)}>
+                    Grand Total
+                  </td>
+                  <td className={cn("px-3 py-3 text-right text-sm font-semibold tracking-tight whitespace-nowrap text-primary tabular-nums", STICKY_FOOT_CELL)}>
+                    {formatIDRMoney(ppnTotals.grandTotal)}
+                  </td>
+                  <td className={STICKY_FOOT_CELL} />
+                </tr>
+              </>
+            ) : (
+              <tr className="border-t-2 border-border bg-primary-soft/60">
+                <td colSpan={5} className={cn("px-3 py-3 text-right text-sm font-semibold text-foreground", STICKY_FOOT_CELL)}>
+                  Grand Total
+                </td>
+                <td className={cn("px-3 py-3 text-right text-sm font-semibold tracking-tight whitespace-nowrap text-primary tabular-nums", STICKY_FOOT_CELL)}>
+                  {formatIDRMoney(total)}
+                </td>
+                <td className={STICKY_FOOT_CELL} />
+              </tr>
+            )}
           </tfoot>
         </table>
       </div>

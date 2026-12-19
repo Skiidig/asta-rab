@@ -25,15 +25,18 @@ import {
 import { useAhspAnalysis } from "@/hooks/use-ahsp";
 import {
   ahspCategoryOptions,
+  analysisOverhead,
+  analysisSubtotal,
   analysisTotal,
   componentCost,
   groupComponents,
+  normalizeOverheadProfitPercent,
   resourceCategoryFromCatalogCategory,
   type AhspAnalysisInput,
   type AhspComponentInput,
 } from "@/lib/ahsp";
 import { toErrorMessage } from "@/lib/errors";
-import { formatIDRMoney } from "@/lib/format";
+import { formatIDRMoney, formatPercentLabel } from "@/lib/format";
 import type { AhspComponent, CatalogItem } from "@/types";
 
 const coefficientFormat = new Intl.NumberFormat("id-ID", {
@@ -108,6 +111,11 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
   }
 
   const total = analysisTotal(analysis);
+  const overheadPercent = normalizeOverheadProfitPercent(
+    analysis.overheadProfitPercent,
+  );
+  const subtotal = analysisSubtotal(analysis);
+  const overhead = analysisOverhead(analysis);
 
   async function handleAnalysisSubmit(input: AhspAnalysisInput) {
     await updateAnalysis(input);
@@ -400,9 +408,34 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
                   {analysis.components.length} komponen · per {analysis.unit}
                 </p>
               </div>
-              <p className="text-lg font-semibold tracking-tight text-primary tabular-nums">
-                {formatIDRMoney(total)}
-              </p>
+              {overheadPercent > 0 ? (
+                <dl className="grid min-w-[240px] gap-1 text-[13px]">
+                  <div className="flex items-baseline justify-between gap-6">
+                    <dt className="text-muted-foreground">Subtotal komponen</dt>
+                    <dd className="font-medium text-foreground tabular-nums">
+                      {formatIDRMoney(subtotal)}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-6">
+                    <dt className="text-muted-foreground">
+                      Overhead &amp; Profit ({formatPercentLabel(overheadPercent)})
+                    </dt>
+                    <dd className="font-medium text-foreground tabular-nums">
+                      {formatIDRMoney(overhead)}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-6 border-t border-border pt-1">
+                    <dt className="font-medium text-foreground">Harga satuan</dt>
+                    <dd className="text-lg font-semibold tracking-tight text-primary tabular-nums">
+                      {formatIDRMoney(total)}
+                    </dd>
+                  </div>
+                </dl>
+              ) : (
+                <p className="text-lg font-semibold tracking-tight text-primary tabular-nums">
+                  {formatIDRMoney(total)}
+                </p>
+              )}
             </div>
           </div>
         )}

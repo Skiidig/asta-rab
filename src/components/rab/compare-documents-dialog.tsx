@@ -36,6 +36,7 @@ import { toErrorMessage } from "@/lib/errors";
 import { downloadComparisonExcel } from "@/lib/rab-compare-excel";
 import { summarizeGroups } from "@/lib/rab-hierarchy";
 import {
+  buildComparisonPpnSummary,
   compareGroupSummaries,
   type ComparisonDirection,
   type ComparisonRow,
@@ -175,17 +176,27 @@ export function CompareDocumentsDialog({
     [documents, document.projectId, baselineId],
   );
 
-  const result = useMemo(() => {
+  const details = useMemo(() => {
     if (!itemsReady) return null;
     const baseline = getDocumentDetail(baselineId);
     const comparison = comparisonId ? getDocumentDetail(comparisonId) : undefined;
     if (!baseline || !comparison) return null;
 
-    return compareGroupSummaries(
-      summarizeGroups(baseline.items),
-      summarizeGroups(comparison.items),
-    );
+    return { baseline, comparison };
   }, [itemsReady, getDocumentDetail, baselineId, comparisonId]);
+
+  const result = useMemo(() => {
+    if (!details) return null;
+    return compareGroupSummaries(
+      summarizeGroups(details.baseline.items),
+      summarizeGroups(details.comparison.items),
+    );
+  }, [details]);
+
+  const ppnSummary = useMemo(() => {
+    if (!details) return null;
+    return buildComparisonPpnSummary(details.baseline, details.comparison);
+  }, [details]);
 
   function swapDocuments() {
     if (!comparisonDoc) return;
@@ -234,6 +245,10 @@ export function CompareDocumentsDialog({
         summarizeGroups(baselineDetail.items),
         summarizeGroups(comparisonDetail.items),
       );
+      const snapshotPpn = buildComparisonPpnSummary(
+        baselineDetail,
+        comparisonDetail,
+      );
 
       const fileName = await downloadComparisonExcel({
         projectName:
@@ -250,6 +265,7 @@ export function CompareDocumentsDialog({
           number: comparisonDetail.number,
         },
         result: snapshot,
+        ...(snapshotPpn.anyEnabled ? { ppn: snapshotPpn } : {}),
       });
 
       toast.success("Excel perbandingan berhasil dibuat", {
@@ -362,7 +378,11 @@ export function CompareDocumentsDialog({
                   detail={`Acuan ${result.baselineItems} · ${signedCount(result.itemDelta)}`}
                 />
                 <Stat
-                  label="Total anggaran"
+                  label={
+                    ppnSummary?.anyEnabled
+                      ? "Subtotal anggaran (pra-PPN)"
+                      : "Total anggaran"
+                  }
                   value={formatIDRMoney(result.comparisonTotal)}
                   detail={`Acuan ${formatIDRMoney(result.baselineTotal)}`}
                 />
@@ -377,6 +397,26 @@ export function CompareDocumentsDialog({
                   tone={direction ?? undefined}
                 />
               </div>
+
+              {ppnSummary?.anyEnabled ? (
+                <div
+                  role="note"
+                  className="rounded-lg border border-border bg-background/60 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground"
+                >
+                  <p className="font-medium text-foreground">Informasi PPN</p>
+                  <p className="mt-0.5">{ppnSummary.note}</p>
+                  <p className="mt-1 tabular-nums">
+                    Grand total acuan:{" "}
+                    <span className="font-medium text-foreground">
+                      {formatIDRMoney(ppnSummary.baseline.grandTotal)}
+                    </span>{" "}
+                    · Grand total pembanding:{" "}
+                    <span className="font-medium text-foreground">
+                      {formatIDRMoney(ppnSummary.comparison.grandTotal)}
+                    </span>
+                  </p>
+                </div>
+              ) : null}
 
               <p className="text-xs leading-relaxed text-muted-foreground">
                 Selisih = pembanding − acuan. Kenaikan biaya belum tentu berarti
@@ -463,7 +503,7 @@ export function CompareDocumentsDialog({
                   <tfoot>
                     <tr className="border-t border-border bg-primary-soft/60">
                       <td className="px-3 py-3 text-sm font-semibold text-foreground">
-                        Total
+                        {ppnSummary?.anyEnabled ? "Total (pra-PPN)" : "Total"}
                       </td>
                       <td className="px-3 py-3 text-right text-sm font-semibold whitespace-nowrap tabular-nums">
                         {formatIDRMoney(result.baselineTotal)}

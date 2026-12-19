@@ -29,7 +29,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { catalogItemToWorkItemPreset } from "@/lib/catalog";
 import { ahspAnalysisToWorkItemPreset } from "@/lib/ahsp";
 import { toErrorMessage } from "@/lib/errors";
-import { calculateRabTotal, countFilledItems } from "@/lib/rab-calc";
+import { formatPercentLabel } from "@/lib/format";
+import { calculateRabTotals, countFilledItems } from "@/lib/rab-calc";
 import {
   buildAddItemPlacement,
   buildDisplayRows,
@@ -130,7 +131,12 @@ export function RabEditor({ documentId }: { documentId: string }) {
 
   const items = useMemo(() => document?.items ?? [], [document]);
   const displayRows = useMemo(() => buildDisplayRows(items), [items]);
-  const total = useMemo(() => calculateRabTotal(items), [items]);
+  const ppnEnabled = document?.ppnEnabled === true;
+  const ppnRate = document?.ppnRate;
+  const totals = useMemo(
+    () => calculateRabTotals(items, { ppnEnabled, ppnRate }),
+    [items, ppnEnabled, ppnRate],
+  );
 
   // Hitung opsi penempatan hanya saat salah satu dialog pemilih terbuka agar
   // tidak memindai seluruh item di setiap ketukan tombol.
@@ -269,6 +275,21 @@ export function RabEditor({ documentId }: { documentId: string }) {
     } finally {
       setAddingManual(false);
     }
+  }
+
+  async function handlePpnChange(config: {
+    ppnEnabled: boolean;
+    ppnRate: number;
+  }) {
+    await updateDocument(documentId, {
+      ppnEnabled: config.ppnEnabled,
+      ppnRate: config.ppnRate,
+    });
+    toast.success("Pengaturan PPN diperbarui", {
+      description: config.ppnEnabled
+        ? `PPN aktif (${formatPercentLabel(config.ppnRate)})`
+        : "PPN dinonaktifkan",
+    });
   }
 
   if (!document) {
@@ -459,7 +480,9 @@ export function RabEditor({ documentId }: { documentId: string }) {
           <WorkItemsTable
             items={items}
             displayRows={displayRows}
-            total={total}
+            total={totals.subtotal}
+            ppnEnabled={ppnEnabled}
+            ppnRate={ppnRate}
             onChangeItem={handleChangeItem}
             onRemoveItem={handleRemoveItem}
             onAddItem={handleAddItem}
@@ -478,7 +501,14 @@ export function RabEditor({ documentId }: { documentId: string }) {
       </section>
 
       {itemsReady ? (
-        <RabSummary items={items} displayRows={displayRows} total={total} />
+        <RabSummary
+          items={items}
+          displayRows={displayRows}
+          total={totals.subtotal}
+          ppnEnabled={ppnEnabled}
+          ppnRate={ppnRate}
+          onPpnChange={handlePpnChange}
+        />
       ) : itemsStatus !== "error" ? (
         <Skeleton className="h-36 w-full rounded-xl" />
       ) : null}

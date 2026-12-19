@@ -27,7 +27,20 @@ import {
 } from "@/components/ui/select";
 import { DB_LIMITS } from "@/lib/db-limits";
 import { toErrorMessage } from "@/lib/errors";
+import { formatPercentLabel } from "@/lib/format";
+import { DEFAULT_PPN_RATE, normalizePercent } from "@/lib/rab-calc";
 import type { RabDocument } from "@/types";
+
+const PERCENT_INPUT_PATTERN = /^\d+(?:[.,]\d{1,2})?$/;
+
+/** Parse persen 0..100 (maks. 2 desimal); `null` bila tidak valid. */
+function parsePercentInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!PERCENT_INPUT_PATTERN.test(trimmed)) return null;
+  const value = Number(trimmed.replace(",", "."));
+  if (!Number.isFinite(value) || value < 0 || value > 100) return null;
+  return value;
+}
 
 /**
  * Create or edit a RAB document's metadata. Controlled and mounted only while
@@ -156,9 +169,20 @@ function DocumentForm({
   const [projectId, setProjectId] = useState(defaultProjectId);
   const [title, setTitle] = useState(document?.title ?? "");
   const [date, setDate] = useState(document?.date ?? "");
+  const [ppnEnabled, setPpnEnabled] = useState(document?.ppnEnabled === true);
+  const [ppnRate, setPpnRate] = useState(
+    String(document?.ppnRate ?? DEFAULT_PPN_RATE),
+  );
+  const [ppnError, setPpnError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const editing = Boolean(document);
+  const rateHint = formatPercentLabel(
+    normalizePercent(
+      parsePercentInput(ppnRate) ?? document?.ppnRate ?? DEFAULT_PPN_RATE,
+      DEFAULT_PPN_RATE,
+    ),
+  );
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -178,8 +202,21 @@ function DocumentForm({
       return;
     }
 
+    const parsedRate = parsePercentInput(ppnRate);
+    if (ppnEnabled && parsedRate === null) {
+      setPpnError(
+        "Tarif PPN harus berupa angka 0–100 dengan maksimal 2 desimal.",
+      );
+      return;
+    }
+    const normalizedRate = normalizePercent(
+      parsedRate ?? document?.ppnRate ?? DEFAULT_PPN_RATE,
+      DEFAULT_PPN_RATE,
+    );
+
     onSavingChange(true);
     setError(null);
+    setPpnError(null);
 
     try {
       if (editing && document) {
@@ -187,6 +224,8 @@ function DocumentForm({
           projectId,
           title: trimmedTitle,
           date,
+          ppnEnabled,
+          ppnRate: normalizedRate,
         });
         toast.success("Dokumen RAB diperbarui", { description: trimmedTitle });
         onSaved();
@@ -197,6 +236,8 @@ function DocumentForm({
         projectId,
         title: trimmedTitle,
         date,
+        ppnEnabled,
+        ppnRate: normalizedRate,
       });
       toast.success("Dokumen RAB dibuat", {
         description: `${created.number} · ${created.title}`,
@@ -280,6 +321,68 @@ function DocumentForm({
           <p className="text-xs text-muted-foreground">
             Opsional. Dipakai sebagai tanggal dokumen di header editor.
           </p>
+        </div>
+
+        <div className="grid gap-3 rounded-lg border border-border bg-background/40 px-3 py-3">
+          <div className="flex items-start gap-2">
+            <input
+              id="document-ppn-enabled"
+              name="ppnEnabled"
+              type="checkbox"
+              checked={ppnEnabled}
+              onChange={(event) => {
+                setPpnEnabled(event.target.checked);
+                setPpnError(null);
+                setError(null);
+              }}
+              disabled={saving}
+              className="mt-0.5 size-4 rounded border-border accent-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50"
+            />
+            <div className="grid gap-0.5">
+              <Label htmlFor="document-ppn-enabled">Aktifkan PPN</Label>
+              <p className="text-xs text-muted-foreground">
+                Hitung PPN dari subtotal pekerjaan pada dokumen ini.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-1.5">
+            <Label htmlFor="document-ppn-rate">Tarif PPN (%)</Label>
+            <Input
+              id="document-ppn-rate"
+              name="ppnRate"
+              inputMode="decimal"
+              value={ppnRate}
+              onChange={(event) => {
+                setPpnRate(event.target.value);
+                setPpnError(null);
+                setError(null);
+              }}
+              placeholder="11"
+              autoComplete="off"
+              aria-invalid={ppnError ? true : undefined}
+              aria-describedby={
+                ppnError ? "document-ppn-rate-error" : "document-ppn-rate-hint"
+              }
+              disabled={saving || !ppnEnabled}
+            />
+            {ppnError ? (
+              <p
+                id="document-ppn-rate-error"
+                role="alert"
+                className="text-[13px] text-danger"
+              >
+                {ppnError}
+              </p>
+            ) : (
+              <p
+                id="document-ppn-rate-hint"
+                className="text-xs text-muted-foreground"
+              >
+                0–100%, maksimal 2 desimal. Ditampilkan sebagai PPN ({rateHint}).
+              </p>
+            )}
+          </div>
         </div>
 
         {error ? (

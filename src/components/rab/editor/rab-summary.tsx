@@ -1,7 +1,21 @@
-import { useMemo } from "react";
+"use client";
 
-import { formatIDRMoney, formatPercent } from "@/lib/format";
-import { calculateItemAmount } from "@/lib/rab-calc";
+import { useMemo, useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { toErrorMessage } from "@/lib/errors";
+import {
+  formatIDRMoney,
+  formatPercent,
+  formatPercentLabel,
+} from "@/lib/format";
+import {
+  calculateItemAmount,
+  calculateRabTotalsFromSubtotal,
+  DEFAULT_PPN_RATE,
+  normalizePercent,
+} from "@/lib/rab-calc";
 import {
   summarizeGroups,
   type DisplayRow,
@@ -10,6 +24,17 @@ import {
 } from "@/lib/rab-hierarchy";
 import { cn } from "@/lib/utils";
 import type { RabWorkItem } from "@/types";
+
+const PERCENT_INPUT_PATTERN = /^\d+(?:[.,]\d{1,2})?$/;
+
+/** Parse persen 0..100 (maks. 2 desimal); `null` bila tidak valid. */
+function parsePercentInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!PERCENT_INPUT_PATTERN.test(trimmed)) return null;
+  const value = Number(trimmed.replace(",", "."));
+  if (!Number.isFinite(value) || value < 0 || value > 100) return null;
+  return value;
+}
 
 /**
  * Hitung `GroupSummary` langsung dari `displayRows` dalam satu lintasan O(n),
@@ -84,23 +109,84 @@ export function RabSummary({
   items,
   displayRows,
   total,
+  ppnEnabled,
+  ppnRate,
+  onPpnChange,
   className,
 }: {
   items: RabWorkItem[];
   /** Baris tampilan terkomputasi bersama agar tidak membangun hierarki ganda. */
   displayRows?: DisplayRow[];
-  /** Grand total dari `calculateRabTotal` (sumber yang sama dengan tabel). */
+  /** Subtotal pra-PPN dari `calculateRabTotal` (sumber yang sama dengan tabel). */
   total: number;
+  /** true bila PPN diterapkan pada dokumen; absen berarti nonaktif. */
+  ppnEnabled?: boolean;
+  /** Tarif PPN 0..100; absen berarti default 11%. */
+  ppnRate?: number;
+  /** Bila diisi, tampilkan kontrol PPN inline dan simpan lewat callback ini. */
+  onPpnChange?: (config: {
+    ppnEnabled: boolean;
+    ppnRate: number;
+  }) => Promise<void>;
   className?: string;
 }) {
   const summary = useMemo(
     () => (displayRows ? summarizeDisplayRows(displayRows) : summarizeGroups(items)),
     [displayRows, items],
   );
-  const grandTotal = total || 0;
+  const subtotal = total || 0;
+  const ppnActive = ppnEnabled === true;
+  const ppnTotals = useMemo(
+    () =>
+      ppnActive
+        ? calculateRabTotalsFromSubtotal(subtotal, { ppnEnabled: true, ppnRate })
+        : null,
+    [ppnActive, subtotal, ppnRate],
+  );
+  const ppnRateLabel = formatPercentLabel(
+    normalizePercent(ppnRate ?? DEFAULT_PPN_RATE, DEFAULT_PPN_RATE),
+  );
+  const [ppnEnabledInput, setPpnEnabledInput] = useState(ppnEnabled === true);
+  const [ppnRateInput, setPpnRateInput] = useState(
+    String(normalizePercent(ppnRate ?? DEFAULT_PPN_RATE, DEFAULT_PPN_RATE)),
+  );
+  const [ppnError, setPpnError] = useState<string | null>(null);
+  const [ppnSaving, setPpnSaving] = useState(false);
 
   const percentageOf = (amount: number) =>
-    grandTotal > 0 ? (amount / grandTotal) * 100 : 0;
+    subtotal > 0 ? (amount / subtotal) * 100 : 0;
+
+  async function handlePpnSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!onPpnChange || ppnSaving) return;
+
+    const parsedRate = parsePercentInput(ppnRateInput);
+    if (ppnEnabledInput && parsedRate === null) {
+      setPpnError(
+        "Tarif PPN harus berupa angka 0–100 dengan maksimal 2 desimal.",
+      );
+      return;
+    }
+    const normalizedRate = normalizePercent(
+      parsedRate ?? ppnRate ?? DEFAULT_PPN_RATE,
+      DEFAULT_PPN_RATE,
+    );
+
+    setPpnSaving(true);
+    setPpnError(null);
+    try {
+      await onPpnChange({
+        ppnEnabled: ppnEnabledInput,
+        ppnRate: normalizedRate,
+      });
+    } catch (caught) {
+      setPpnError(
+        toErrorMessage(caught, "Gagal menyimpan pengaturan PPN."),
+      );
+    } finally {
+      setPpnSaving(false);
+    }
+  }
 
   return (
     <section
@@ -125,8 +211,9 @@ export function RabSummary({
       <div className="overflow-x-auto">
         <table className="w-full min-w-[540px] border-collapse text-sm">
           <caption className="sr-only">
-            Nilai anggaran tiap kelompok pekerjaan dan persentasenya terhadap
-            grand total
+            {ppnActive
+              ? "Nilai anggaran tiap kelompok pekerjaan dan persentasenya terhadap subtotal (pra-PPN)"
+              : "Nilai anggaran tiap kelompok pekerjaan dan persentasenya terhadap grand total"}
           </caption>
           <thead>
             <tr className="border-b border-border text-xs text-muted-foreground">
@@ -174,23 +261,131 @@ export function RabSummary({
             )}
           </tbody>
           <tfoot>
-            <tr className="border-t border-border bg-primary-soft/60">
-              <td className="px-4 py-3 text-sm font-semibold text-foreground">
-                Total
-              </td>
-              <td className="px-4 py-3 text-right text-sm font-semibold text-foreground tabular-nums">
-                {summary.itemCount}
-              </td>
-              <td className="px-4 py-3 text-right text-sm font-semibold whitespace-nowrap text-primary tabular-nums">
-                {formatIDRMoney(grandTotal)}
-              </td>
-              <td className="px-4 py-3 text-right text-sm font-semibold whitespace-nowrap text-foreground tabular-nums">
-                {formatPercent(grandTotal > 0 ? 100 : 0)}
-              </td>
-            </tr>
+            {ppnActive && ppnTotals ? (
+              <>
+                <tr className="border-t border-border bg-primary-soft/40">
+                  <td className="px-4 py-2.5 text-sm font-medium text-foreground">
+                    Subtotal
+                  </td>
+                  <td className="px-4 py-2.5 text-right text-sm font-medium text-muted-foreground tabular-nums" />
+                  <td className="px-4 py-2.5 text-right text-sm font-semibold whitespace-nowrap text-foreground tabular-nums">
+                    {formatIDRMoney(ppnTotals.subtotal)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right text-sm font-medium whitespace-nowrap text-muted-foreground tabular-nums">
+                    {formatPercent(subtotal > 0 ? 100 : 0)}
+                  </td>
+                </tr>
+                <tr className="border-t border-border/70 bg-primary-soft/40">
+                  <td className="px-4 py-2.5 text-sm font-medium text-foreground">
+                    PPN ({ppnRateLabel})
+                  </td>
+                  <td className="px-4 py-2.5 text-right text-sm font-medium text-muted-foreground tabular-nums" />
+                  <td className="px-4 py-2.5 text-right text-sm font-semibold whitespace-nowrap text-foreground tabular-nums">
+                    {formatIDRMoney(ppnTotals.ppnAmount)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right text-sm font-medium whitespace-nowrap text-muted-foreground tabular-nums">
+                    {formatPercent(
+                      subtotal > 0
+                        ? (ppnTotals.ppnAmount / subtotal) * 100
+                        : 0,
+                    )}
+                  </td>
+                </tr>
+                <tr className="border-t border-border bg-primary-soft/60">
+                  <td className="px-4 py-3 text-sm font-semibold text-foreground">
+                    Grand Total
+                  </td>
+                  <td className="px-4 py-3 text-right text-sm font-semibold text-foreground tabular-nums">
+                    {summary.itemCount}
+                  </td>
+                  <td className="px-4 py-3 text-right text-sm font-semibold whitespace-nowrap text-primary tabular-nums">
+                    {formatIDRMoney(ppnTotals.grandTotal)}
+                  </td>
+                  <td className="px-4 py-3 text-right text-sm font-semibold whitespace-nowrap text-foreground tabular-nums">
+                    {formatPercent(ppnTotals.grandTotal > 0 ? 100 : 0)}
+                  </td>
+                </tr>
+              </>
+            ) : (
+              <tr className="border-t border-border bg-primary-soft/60">
+                <td className="px-4 py-3 text-sm font-semibold text-foreground">
+                  Total
+                </td>
+                <td className="px-4 py-3 text-right text-sm font-semibold text-foreground tabular-nums">
+                  {summary.itemCount}
+                </td>
+                <td className="px-4 py-3 text-right text-sm font-semibold whitespace-nowrap text-primary tabular-nums">
+                  {formatIDRMoney(subtotal)}
+                </td>
+                <td className="px-4 py-3 text-right text-sm font-semibold whitespace-nowrap text-foreground tabular-nums">
+                  {formatPercent(subtotal > 0 ? 100 : 0)}
+                </td>
+              </tr>
+            )}
           </tfoot>
         </table>
       </div>
+
+      {onPpnChange ? (
+        <form
+          onSubmit={handlePpnSubmit}
+          className="border-t border-border bg-background/40 px-4 py-3"
+        >
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <label
+              htmlFor="summary-ppn-enabled"
+              className="flex items-center gap-2 text-[13px] font-medium text-foreground"
+            >
+              <input
+                id="summary-ppn-enabled"
+                type="checkbox"
+                checked={ppnEnabledInput}
+                onChange={(event) => {
+                  setPpnEnabledInput(event.target.checked);
+                  setPpnError(null);
+                }}
+                disabled={ppnSaving}
+                className="size-4 rounded border-border accent-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50"
+              />
+              Aktifkan PPN
+            </label>
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="summary-ppn-rate"
+                className="text-[13px] text-muted-foreground"
+              >
+                Tarif PPN (%)
+              </label>
+              <Input
+                id="summary-ppn-rate"
+                inputMode="decimal"
+                value={ppnRateInput}
+                onChange={(event) => {
+                  setPpnRateInput(event.target.value);
+                  setPpnError(null);
+                }}
+                autoComplete="off"
+                aria-invalid={ppnError ? true : undefined}
+                aria-describedby={ppnError ? "summary-ppn-error" : undefined}
+                disabled={ppnSaving || !ppnEnabledInput}
+                className="h-8 w-20 text-right tabular-nums"
+              />
+            </div>
+            <Button type="submit" size="sm" disabled={ppnSaving}>
+              {ppnSaving ? "Menyimpan…" : "Simpan PPN"}
+            </Button>
+            {ppnError ? (
+              <p
+                id="summary-ppn-error"
+                role="alert"
+                className="w-full text-[13px] text-danger"
+              >
+                {ppnError}
+              </p>
+            ) : null}
+          </div>
+        </form>
+      ) : null}
     </section>
   );
 }

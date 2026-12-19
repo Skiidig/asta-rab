@@ -21,13 +21,28 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { DEFAULT_AHSP_CATEGORY, type AhspAnalysisInput } from "@/lib/ahsp";
+import {
+  DEFAULT_AHSP_CATEGORY,
+  normalizeOverheadProfitPercent,
+  type AhspAnalysisInput,
+} from "@/lib/ahsp";
 import { DB_LIMITS } from "@/lib/db-limits";
 import { toErrorMessage } from "@/lib/errors";
 import { RAB_UNITS } from "@/lib/rab-calc";
 import type { AhspAnalysis, RabUnit } from "@/types";
 
 const unitOptions = RAB_UNITS.map((unit) => ({ value: unit, label: unit }));
+
+const PERCENT_INPUT_PATTERN = /^\d+(?:[.,]\d{1,2})?$/;
+
+/** Parse persen 0..100 (maks. 2 desimal); `null` bila tidak valid. */
+function parsePercentInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!PERCENT_INPUT_PATTERN.test(trimmed)) return null;
+  const value = Number(trimmed.replace(",", "."));
+  if (!Number.isFinite(value) || value < 0 || value > 100) return null;
+  return value;
+}
 
 /** Dialog informasi dasar analisis AHSP (tanpa komponen). */
 export function AhspFormDialog({
@@ -76,6 +91,10 @@ function AhspForm({
   const [category, setCategory] = useState(analysis?.category ?? DEFAULT_AHSP_CATEGORY);
   const [unit, setUnit] = useState<RabUnit>(analysis?.unit ?? "m2");
   const [description, setDescription] = useState(analysis?.description ?? "");
+  const [overheadProfit, setOverheadProfit] = useState(
+    String(analysis?.overheadProfitPercent ?? 0),
+  );
+  const [overheadError, setOverheadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -111,11 +130,26 @@ function AhspForm({
       return;
     }
 
+    const parsedOverhead = parsePercentInput(overheadProfit);
+    if (parsedOverhead === null) {
+      setOverheadError(
+        "Overhead & Profit harus berupa angka 0–100 dengan maksimal 2 desimal.",
+      );
+      return;
+    }
+
     setSaving(true);
     setError(null);
+    setOverheadError(null);
 
     try {
-      await onSubmit({ name: trimmedName, category, unit, description });
+      await onSubmit({
+        name: trimmedName,
+        category,
+        unit,
+        description,
+        overheadProfitPercent: normalizeOverheadProfitPercent(parsedOverhead),
+      });
     } catch (caught) {
       setError(toErrorMessage(caught));
     } finally {
@@ -210,6 +244,45 @@ function AhspForm({
             rows={3}
             disabled={saving}
           />
+        </div>
+
+        <div className="grid gap-1.5">
+          <Label htmlFor="ahsp-overhead-profit">Overhead &amp; Profit (%)</Label>
+          <Input
+            id="ahsp-overhead-profit"
+            name="overheadProfitPercent"
+            inputMode="decimal"
+            value={overheadProfit}
+            onChange={(event) => {
+              setOverheadProfit(event.target.value);
+              setOverheadError(null);
+              setError(null);
+            }}
+            placeholder="0"
+            autoComplete="off"
+            aria-invalid={overheadError ? true : undefined}
+            aria-describedby={
+              overheadError ? "ahsp-overhead-profit-error" : "ahsp-overhead-profit-hint"
+            }
+            disabled={saving}
+          />
+          {overheadError ? (
+            <p
+              id="ahsp-overhead-profit-error"
+              role="alert"
+              className="text-[13px] text-danger"
+            >
+              {overheadError}
+            </p>
+          ) : (
+            <p
+              id="ahsp-overhead-profit-hint"
+              className="text-xs text-muted-foreground"
+            >
+              Opsional, 0–100% dengan maksimal 2 desimal. Dihitung dari subtotal
+              komponen.
+            </p>
+          )}
         </div>
 
         {error ? (
