@@ -72,9 +72,9 @@ export function effectiveHierarchyPath(item: {
   subgroupName: string | null;
   itemGroupName: string | null;
 } {
-  const groupName = item.groupName ?? null;
-  const subgroupName = item.subgroupName ?? null;
-  const itemGroupName = item.itemGroupName ?? null;
+  const groupName = normalizeLabel(item.groupName);
+  const subgroupName = normalizeLabel(item.subgroupName);
+  const itemGroupName = normalizeLabel(item.itemGroupName);
 
   if (groupName && !subgroupName && itemGroupName) {
     return { groupName, subgroupName: itemGroupName, itemGroupName: null };
@@ -105,9 +105,10 @@ function normalizeLabel(value: string | null | undefined): string | null {
 export function hasHierarchy(
   items: Pick<RabWorkItem, "groupName" | "subgroupName" | "itemGroupName">[],
 ): boolean {
-  return items.some((item) =>
-    Boolean(item.groupName || item.subgroupName || item.itemGroupName),
-  );
+  return items.some((item) => {
+    const path = effectiveHierarchyPath(item);
+    return Boolean(path.groupName || path.subgroupName || path.itemGroupName);
+  });
 }
 
 /**
@@ -116,8 +117,8 @@ export function hasHierarchy(
  */
 export function sortWorkItems(items: RabWorkItem[]): RabWorkItem[] {
   return [...items].sort((a, b) => {
-    const aSort = typeof a.sortOrder === "number" ? a.sortOrder : Number.MAX_SAFE_INTEGER;
-    const bSort = typeof b.sortOrder === "number" ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+    const aSort = finiteSortOrder(a) ?? Number.MAX_SAFE_INTEGER;
+    const bSort = finiteSortOrder(b) ?? Number.MAX_SAFE_INTEGER;
     return aSort - bSort;
   });
 }
@@ -317,7 +318,7 @@ export function buildAddItemPlacement(
 ): NewItemPlacement {
   const ordered = sortWorkItems(items);
   const allSorts = ordered
-    .map((item) => (typeof item.sortOrder === "number" ? item.sortOrder : null))
+    .map(finiteSortOrder)
     .filter((value): value is number => value !== null);
 
   const nextNumericSort = (scopeSorts: number[]): number => {
@@ -403,7 +404,7 @@ export function buildAddItemPlacement(
 
     const blockSorts = ordered
       .slice(start, end + 1)
-      .map((item) => (typeof item.sortOrder === "number" ? item.sortOrder : null))
+      .map(finiteSortOrder)
       .filter((value): value is number => value !== null);
 
     // Dokumen legacy (semua sortOrder null): bila blok sudah di ujung
@@ -425,12 +426,19 @@ export function buildAddItemPlacement(
     };
   }
 
-  const inherited = context ?? lastContext(ordered);
+  const rawInherited = context ?? lastContext(ordered);
+  const inherited = rawInherited
+    ? {
+        groupName: normalizeLabel(rawInherited.groupName),
+        subgroupName: normalizeLabel(rawInherited.subgroupName),
+        itemGroupName: normalizeLabel(rawInherited.itemGroupName),
+      }
+    : undefined;
   const scope = inherited
     ? ordered.filter((item) => matchesContext(item, inherited))
     : ordered;
   const scopeSorts = scope
-    .map((item) => (typeof item.sortOrder === "number" ? item.sortOrder : null))
+    .map(finiteSortOrder)
     .filter((value): value is number => value !== null);
 
   let sortOrder: number | null;
@@ -1098,7 +1106,7 @@ export function summarizeGroups(
     itemCount += 1;
     total += amount;
 
-    if (row.item.groupName && currentGroup) {
+    if (effectiveHierarchyPath(row.item).groupName && currentGroup) {
       currentGroup.itemCount += 1;
       currentGroup.amount += amount;
     } else {
