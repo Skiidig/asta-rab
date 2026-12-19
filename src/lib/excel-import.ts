@@ -1,5 +1,6 @@
 import type { Cell as ExcelCell, Worksheet } from "exceljs";
 
+import { DB_LIMITS } from "./db-limits";
 import { RAB_UNITS, calculateItemAmount } from "./rab-calc";
 import { effectiveHierarchyPath } from "./rab-hierarchy";
 import type { RabUnit } from "../types";
@@ -1216,6 +1217,67 @@ export function classifyImportMatrix(
       reasons.push("Uraian pekerjaan kosong");
     }
 
+    // Guard batas panjang DB (migration 0006): teks yang akan disimpan ke
+    // `rab_items` tidak boleh melewati CHECK `char_length`. Baris item yang
+    // melanggar diubah menjadi "problem" (tidak diimpor) agar insert tidak
+    // gagal di tengah jalan dengan error 22001; baris judul yang namanya
+    // terlalu panjang tetap menjadi konteks hierarki, tetapi dilaporkan
+    // sebagai masalah dan item di bawahnya ikut ditandai.
+    const lengthReasons: string[] = [];
+
+    if (kind === "item" || kind === "problem") {
+      if (description.length > DB_LIMITS.itemDescription) {
+        lengthReasons.push(
+          `Uraian pekerjaan terlalu panjang (${description.length} karakter, maksimal ${DB_LIMITS.itemDescription})`,
+        );
+      }
+      if (unitInfo.raw.length > DB_LIMITS.itemUnit) {
+        lengthReasons.push(
+          `Satuan terlalu panjang (${unitInfo.raw.length} karakter, maksimal ${DB_LIMITS.itemUnit})`,
+        );
+      }
+      if (currentGroup && currentGroup.length > DB_LIMITS.groupName) {
+        lengthReasons.push(
+          `Nama kelompok terlalu panjang (${currentGroup.length} karakter, maksimal ${DB_LIMITS.groupName})`,
+        );
+      }
+      if (currentSubgroup && currentSubgroup.length > DB_LIMITS.subgroupName) {
+        lengthReasons.push(
+          `Nama subkelompok terlalu panjang (${currentSubgroup.length} karakter, maksimal ${DB_LIMITS.subgroupName})`,
+        );
+      }
+      if (
+        currentItemGroup &&
+        currentItemGroup.length > DB_LIMITS.itemGroupName
+      ) {
+        lengthReasons.push(
+          `Nama kelompok item terlalu panjang (${currentItemGroup.length} karakter, maksimal ${DB_LIMITS.itemGroupName})`,
+        );
+      }
+    } else if (
+      kind === "group" ||
+      kind === "subgroup" ||
+      kind === "item_group"
+    ) {
+      const ownLabel = labelOf(code, description);
+      const field =
+        kind === "group"
+          ? { label: "Nama kelompok", limit: DB_LIMITS.groupName }
+          : kind === "subgroup"
+            ? { label: "Nama subkelompok", limit: DB_LIMITS.subgroupName }
+            : { label: "Nama kelompok item", limit: DB_LIMITS.itemGroupName };
+      if (ownLabel.length > field.limit) {
+        lengthReasons.push(
+          `${field.label} terlalu panjang (${ownLabel.length} karakter, maksimal ${field.limit})`,
+        );
+      }
+    }
+
+    if (lengthReasons.length > 0) {
+      reasons.push(...lengthReasons);
+      if (kind === "item") kind = "problem";
+    }
+
     if (kind === "problem") {
       const hasAmbiguousVolume = volumeResult.status === "ambiguous";
       const hasAmbiguousPrice = priceResult.status === "ambiguous";
@@ -1226,6 +1288,17 @@ export function classifyImportMatrix(
         hasAmbiguousNumber: hasAmbiguousVolume || hasAmbiguousPrice,
         hasAmbiguousVolume,
         hasAmbiguousPrice,
+      });
+    } else if (lengthReasons.length > 0) {
+      // Judul dengan nama terlalu panjang: tetap dipakai sebagai konteks
+      // hierarki, tetapi dilaporkan agar pengguna memperbaikinya di berkas.
+      problems.push({
+        rowNumber,
+        description: label,
+        reasons,
+        hasAmbiguousNumber: false,
+        hasAmbiguousVolume: false,
+        hasAmbiguousPrice: false,
       });
     }
 

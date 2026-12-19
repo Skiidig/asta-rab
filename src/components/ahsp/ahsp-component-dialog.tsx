@@ -30,6 +30,7 @@ import {
   componentCost,
   type AhspComponentInput,
 } from "@/lib/ahsp";
+import { DB_LIMITS } from "@/lib/db-limits";
 import { toErrorMessage } from "@/lib/errors";
 import { formatIDRMoney } from "@/lib/format";
 import { RAB_UNITS } from "@/lib/rab-calc";
@@ -119,6 +120,17 @@ function AhspComponentForm({
       setError("Nama material/tenaga kerja/peralatan wajib diisi.");
       return;
     }
+    if (trimmedName.length > DB_LIMITS.ahspResourceName) {
+      setError(
+        `Nama material/tenaga kerja/peralatan maksimal ${DB_LIMITS.ahspResourceName} karakter.`,
+      );
+      return;
+    }
+    // Satuan berupa Select; panjangnya tetap divalidasi untuk nilai programatis.
+    if (unit.length > DB_LIMITS.ahspComponentUnit) {
+      setError(`Satuan maksimal ${DB_LIMITS.ahspComponentUnit} karakter.`);
+      return;
+    }
 
     setSaving(true);
     setError(null);
@@ -158,6 +170,7 @@ function AhspComponentForm({
             id="component-name"
             name="resourceName"
             value={resourceName}
+            maxLength={DB_LIMITS.ahspResourceName}
             onChange={(event) => {
               setResourceName(event.target.value);
               setError(null);

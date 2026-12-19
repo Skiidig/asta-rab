@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { DEFAULT_CATALOG_CATEGORY, type CatalogItemInput } from "@/lib/catalog";
+import { DB_LIMITS } from "@/lib/db-limits";
 import { toErrorMessage } from "@/lib/errors";
 import { RAB_UNITS } from "@/lib/rab-calc";
 import type { CatalogItem, RabUnit } from "@/types";
@@ -100,6 +101,24 @@ function CatalogForm({
       setError("Nama item wajib diisi.");
       return;
     }
+    // Kategori/satuan berupa Select; panjangnya tetap divalidasi untuk
+    // nilai programatis atau kategori lama dari database.
+    if (trimmedName.length > DB_LIMITS.catalogName) {
+      setError(`Nama item maksimal ${DB_LIMITS.catalogName} karakter.`);
+      return;
+    }
+    if (category.length > DB_LIMITS.catalogCategory) {
+      setError(`Kategori maksimal ${DB_LIMITS.catalogCategory} karakter.`);
+      return;
+    }
+    if (unit.length > DB_LIMITS.catalogUnit) {
+      setError(`Satuan maksimal ${DB_LIMITS.catalogUnit} karakter.`);
+      return;
+    }
+    if (description.length > DB_LIMITS.catalogDescription) {
+      setError(`Catatan maksimal ${DB_LIMITS.catalogDescription} karakter.`);
+      return;
+    }
 
     setSaving(true);
     setError(null);
@@ -137,6 +156,7 @@ function CatalogForm({
             id="catalog-name"
             name="name"
             value={name}
+            maxLength={DB_LIMITS.catalogName}
             onChange={(event) => {
               setName(event.target.value);
               setError(null);
@@ -214,6 +234,7 @@ function CatalogForm({
             id="catalog-description"
             name="description"
             value={description}
+            maxLength={DB_LIMITS.catalogDescription}
             onChange={(event) => setDescription(event.target.value)}
             placeholder="Spesifikasi singkat, merek, atau keterangan lain"
             rows={3}

@@ -1,3 +1,4 @@
+import { DB_LIMITS, clampDbText } from "../db-limits";
 import type { RabUnit } from "../../types";
 
 /** Normalisasi teks nullable dari database menjadi string kosong. */
@@ -16,10 +17,11 @@ export function asNonNegativeNumber(
 /**
  * Satuan disimpan sebagai teks bebas: satuan kustom (mis. `"m'"`, `"Point"`)
  * dipertahankan apa adanya saat dibaca kembali, hanya fallback ke `"unit"`
- * bila kosong.
+ * bila kosong. Teks dipotong ke batas kolom DB (`itemUnit`, 64 karakter)
+ * agar data lama yang melebihi batas tidak menyebar ke penulisan berikutnya.
  */
 export function asUnit(value: string | null | undefined): RabUnit {
-  return asText(value).trim() || "unit";
+  return clampDbText(asText(value).trim(), DB_LIMITS.itemUnit) || "unit";
 }
 
 /** Ubah nama proyek/dokumen menjadi potongan nama berkas ASCII yang aman. */

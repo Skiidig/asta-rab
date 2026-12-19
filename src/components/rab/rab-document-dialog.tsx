@@ -25,6 +25,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { DB_LIMITS } from "@/lib/db-limits";
 import { toErrorMessage } from "@/lib/errors";
 import type { RabDocument } from "@/types";
 
@@ -172,6 +173,10 @@ function DocumentForm({
       setError("Judul dokumen wajib diisi.");
       return;
     }
+    if (trimmedTitle.length > DB_LIMITS.documentTitle) {
+      setError(`Judul dokumen maksimal ${DB_LIMITS.documentTitle} karakter.`);
+      return;
+    }
 
     onSavingChange(true);
     setError(null);
@@ -249,6 +254,7 @@ function DocumentForm({
             id="document-title"
             name="title"
             value={title}
+            maxLength={DB_LIMITS.documentTitle}
             onChange={(event) => {
               setTitle(event.target.value);
               setError(null);
