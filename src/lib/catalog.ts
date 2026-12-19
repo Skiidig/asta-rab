@@ -46,7 +46,7 @@ export function filterCatalogItems(
     const matchesCategory =
       category === "" || category === "all" || item.category === category;
     const matchesQuery =
-      needle.length === 0 || item.name.toLowerCase().includes(needle);
+      needle.length === 0 || String(item.name ?? "").toLowerCase().includes(needle);
 
     return matchesCategory && matchesQuery;
   });
@@ -60,7 +60,7 @@ export function catalogCategoryOptions(items: CatalogItem[] = []): string[] {
   const options: string[] = [...CATALOG_CATEGORIES];
 
   for (const item of items) {
-    const category = item.category.trim();
+    const category = String(item.category ?? "").trim();
     if (category && !options.includes(category)) options.push(category);
   }
 

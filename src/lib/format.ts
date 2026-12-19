@@ -22,7 +22,8 @@ const shortDate = new Intl.DateTimeFormat("id-ID", {
 
 /** `Rp 1.250.000.000` */
 export function formatIDR(value: number) {
-  return idrCurrency.format(value).replace(/\u00A0/g, " ");
+  const safe = Number.isFinite(value) ? value : 0;
+  return idrCurrency.format(safe).replace(/\u00A0/g, " ");
 }
 
 const idrCurrencyPrecise = new Intl.NumberFormat("id-ID", {
@@ -39,7 +40,8 @@ const idrCurrencyPrecise = new Intl.NumberFormat("id-ID", {
  * import), karena `formatIDR` membulatkan ke rupiah penuh.
  */
 export function formatIDRPrecise(value: number) {
-  return idrCurrencyPrecise.format(value).replace(/\u00A0/g, " ");
+  const safe = Number.isFinite(value) ? value : 0;
+  return idrCurrencyPrecise.format(safe).replace(/\u00A0/g, " ");
 }
 
 /**
