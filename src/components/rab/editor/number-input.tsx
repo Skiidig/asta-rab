@@ -71,6 +71,12 @@ export function NumberInput({
         : formatValue(value)
       : (draft ?? (value === 0 ? "" : formatValue(value)));
 
+  const isInvalidDraft =
+    !disabled &&
+    draft !== null &&
+    draft.trim() !== "" &&
+    parseNumberInput(draft, { dotAsDecimal }) === null;
+
   function handleFocus() {
     if (disabled || draft !== null) return;
     setDraft(value === 0 ? "" : formatEdit(value));
@@ -119,6 +125,7 @@ export function NumberInput({
       inputMode={allowDecimal ? "decimal" : "numeric"}
       autoComplete="off"
       aria-label={ariaLabel}
+      aria-invalid={isInvalidDraft || undefined}
       placeholder={placeholder}
       value={display}
       onFocus={handleFocus}
@@ -128,7 +135,7 @@ export function NumberInput({
       className={cn(
         "h-9 w-full rounded-md border border-transparent bg-transparent px-2 text-right text-[13px] text-foreground tabular-nums outline-none transition-colors",
         "hover:border-border focus-visible:border-primary focus-visible:bg-surface focus-visible:ring-2 focus-visible:ring-primary/20",
-        "placeholder:text-muted-foreground/80",
+        "placeholder:text-muted-foreground",
         "disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-transparent",
         className,
       )}
