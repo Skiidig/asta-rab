@@ -6,7 +6,6 @@ import { toast } from "sonner";
 import { useAuth } from "@/components/providers/auth-provider";
 import { useData } from "@/components/providers/data-provider";
 import { toErrorMessage } from "@/lib/errors";
-import { downloadRabPdf, rabPdfFileName } from "@/lib/rab-pdf";
 
 /**
  * Unduh dokumen RAB sebagai PDF.
@@ -50,6 +49,7 @@ export function useRabPdfExport() {
           return;
         }
 
+        const { downloadRabPdf, rabPdfFileName } = await import("@/lib/rab-pdf");
         const fileName = rabPdfFileName(detail);
         await downloadRabPdf(detail, {
           preparedBy: user?.email,

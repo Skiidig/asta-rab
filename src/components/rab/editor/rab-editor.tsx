@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
   BookOpen,
@@ -16,8 +17,6 @@ import { useSetHeaderOverride } from "@/components/layout/header-override";
 import { useData } from "@/components/providers/data-provider";
 import { AhspPickerDialog } from "@/components/rab/ahsp-picker-dialog";
 import { CatalogPickerDialog } from "@/components/rab/catalog-picker-dialog";
-import { DuplicateDocumentDialog } from "@/components/rab/duplicate-document-dialog";
-import { CompareDocumentsDialog } from "@/components/rab/compare-documents-dialog";
 import { DocumentHeader } from "@/components/rab/editor/document-header";
 import { RabNotFound } from "@/components/rab/editor/rab-not-found";
 import { RabSummary } from "@/components/rab/editor/rab-summary";
@@ -41,6 +40,28 @@ import {
 } from "@/lib/rab-hierarchy";
 import type { WorkItemPreset } from "@/lib/supabase/data";
 import type { AhspAnalysisDetail, CatalogItem, RabWorkItem } from "@/types";
+
+// Dialog dingin dimuat hanya saat pertama dibuka (render bersyarat di bawah
+// memastikan chunk tidak diambil pada pemuatan awal rute editor).
+// CatalogPickerDialog/AhspPickerDialog sengaja tetap statis: harness
+// scripts/autosave.test.mjs me-resolve keduanya berdasarkan identitas
+// komponen hasil mock dan tidak menyediakan mock `next/dynamic`, sehingga
+// pemuatan dinamis di sini akan memutus harness tersebut.
+const CompareDocumentsDialog = dynamic(
+  () =>
+    import("@/components/rab/compare-documents-dialog").then(
+      (mod) => mod.CompareDocumentsDialog,
+    ),
+  { ssr: false },
+);
+const DuplicateDocumentDialog = dynamic(
+  () =>
+    import("@/components/rab/duplicate-document-dialog").then(
+      (mod) => mod.DuplicateDocumentDialog,
+    ),
+  { ssr: false },
+);
+
 /**
  * RAB editor container.
  *
