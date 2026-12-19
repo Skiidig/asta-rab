@@ -37,7 +37,9 @@ export const companyProfile: CompanyProfile = {
 export function resolveCompanyProfile(
   metadata: Record<string, unknown> | undefined | null,
 ): CompanyProfile {
-  const stored = metadata?.company as Partial<CompanyProfile> | undefined;
+  const stored = metadata?.company as
+    | Partial<Record<keyof CompanyProfile, unknown>>
+    | undefined;
   if (!stored || typeof stored !== "object") return { ...companyProfile };
 
   return {
