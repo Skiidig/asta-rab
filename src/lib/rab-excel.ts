@@ -120,7 +120,8 @@ export function sanitizeExcelText(value: string): string {
 /** `RAB_Renovasi_Rumah_2026.xlsx` */
 export function rabExcelFileName(detail: RabDocumentDetail): string {
   const source = detail.projectName || detail.title || "RAB";
-  const slug = slugifyFileName(source, "Dokumen", 60);
+  // Truncation on a separator boundary can leave a dangling "_" in the slug.
+  const slug = slugifyFileName(source, "Dokumen", 60).replace(/_+$/, "") || "Dokumen";
 
   const yearSource = detail.date || detail.createdAt || "";
   const year = yearSource.slice(0, 4);
