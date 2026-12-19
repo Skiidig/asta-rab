@@ -759,7 +759,7 @@ test("reload: formulas, cached results, and number formats survive the .xlsx rou
 /*  3. Formula injection (CWE-1236) & special characters                      */
 /* -------------------------------------------------------------------------- */
 
-test("sanitizeExcelText: neutralizes =, +, -, @, tab/CR-led and space-led payloads", () => {
+test("sanitizeExcelText: neutralizes =, +, -, @, |, %, tab/CR-led and space-led payloads", () => {
   const payloads = [
     "=SUM(A1:A2)",
     "=CMD|' /C calc'!A0",
@@ -784,13 +784,13 @@ test("sanitizeExcelText: neutralizes =, +, -, @, tab/CR-led and space-led payloa
 
   // Characterization (current regex): tab/CR are triggers themselves, so any
   // string starting with one is neutralized; a leading LF is neutralized only
-  // when a trigger follows the whitespace run. "|" and "%" are not treated as
-  // triggers — the "|" / "%" behaviour is a Wave 2 hardening candidate.
+  // when a trigger follows the whitespace run. FIXED (W2-1): "|" and "%" are
+  // now triggers too (OWASP extended set).
   assert.equal(sanitizeExcelText("\thello"), "'\thello");
   assert.equal(sanitizeExcelText("\rhello"), "'\rhello");
   assert.equal(sanitizeExcelText("\nhello"), "\nhello");
-  assert.equal(sanitizeExcelText("|5+5"), "|5+5");
-  assert.equal(sanitizeExcelText("%SUM(A1)"), "%SUM(A1)");
+  assert.equal(sanitizeExcelText("|5+5"), "'|5+5");
+  assert.equal(sanitizeExcelText("%SUM(A1)"), "'%SUM(A1)");
 });
 
 const EVIL_PAYLOADS = ["=1+1", "EVIL", "SUM(A1:A2)", "@evil", "+num", "=PT Evil", "=phone", "=GRUP"];
@@ -1241,11 +1241,12 @@ test("rabExcelFileName: fallbacks, truncation, unicode, and year edge cases", ()
     nameFor({ projectName: "Pondasi 🏗️ Rumah Café", title: "", date: "2026-02-02", createdAt: "" }),
     "RAB_Pondasi_Rumah_Cafe_2026.xlsx",
   );
-  // A truthy but non-date `date` yields the current year (createdAt is ignored
-  // unless date is empty), while a 4-digit prefix passes the year check as-is.
+  // FIXED (W2-1): a truthy but non-date `date` no longer shadows a valid
+  // `createdAt` year; it falls back to createdAt before the current year,
+  // while a 4-digit prefix passes the year check as-is.
   assert.equal(
     nameFor({ projectName: "X", title: "", date: "bad-date", createdAt: "2023-01-01T00:00:00Z" }),
-    `RAB_X_${currentYear}.xlsx`,
+    "RAB_X_2023.xlsx",
   );
   assert.equal(
     nameFor({ projectName: "X", title: "", date: "2026-13-45", createdAt: "" }),

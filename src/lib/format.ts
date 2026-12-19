@@ -66,9 +66,16 @@ export function formatPercent(value: number) {
   return `${percentFormatter.format(safe)}%`;
 }
 
-/** `14 Nov 2026` */
+/** `14 Nov 2026` — corrupt/empty input renders `—` instead of throwing. */
 export function formatDate(value: string | Date) {
-  return shortDate.format(typeof value === "string" ? new Date(value) : value);
+  if (typeof value === "string" && value.trim() === "") return "—";
+  const date = typeof value === "string" ? new Date(value) : value;
+  if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return "—";
+  try {
+    return shortDate.format(date);
+  } catch {
+    return "—";
+  }
 }
 
 /**

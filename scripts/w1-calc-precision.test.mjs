@@ -286,8 +286,9 @@ test("rab-calc parseNumberInput dotAsDecimal: 6-decimal quantities keep full pre
   assert.equal(rabCalc.parseNumberInput("1.500.000,50", dot), 1500000.5);
   assert.equal(rabCalc.parseNumberInput("1.500.000", dot), 1500000);
   assert.equal(rabCalc.parseNumberInput("0.500", dot), 0.5);
-  assert.equal(rabCalc.parseNumberInput(".5", dot), 0.5);
-  assert.equal(rabCalc.parseNumberInput("12.", dot), 12);
+  // FIXED (W2-1): leading/trailing separators are rejected, never parsed.
+  assert.equal(rabCalc.parseNumberInput(".5", dot), null);
+  assert.equal(rabCalc.parseNumberInput("12.", dot), null);
   assert.equal(rabCalc.parseNumberInput("00012.500", dot), 12.5);
   assert.equal(rabCalc.parseNumberInput("0", dot), 0);
   assert.equal(rabCalc.parseNumberInput(" 12.5 ", dot), 12.5);
@@ -317,11 +318,10 @@ test("rab-calc parseNumberInput: negatives and garbage are rejected (null), extr
   assert.equal(rabCalc.parseNumberInput("999999999999.999999", dot), 1000000000000);
   assert.equal(rabCalc.parseNumberInput("9223372036854775807", dot), 9223372036854776000);
 
-  // CHARACTERIZATION (Wave-2 candidate): scientific notation is not
-  // supported — the cleaning step strips the exponent letter, so "1e6"
-  // silently parses as 16. Pinned here to make the behaviour explicit.
-  assert.equal(rabCalc.parseNumberInput("1e6", dot), 16);
-  assert.equal(rabCalc.parseNumberInput("1E6", {}), 16);
+  // FIXED (W2-1): scientific notation is rejected instead of stripping the
+  // exponent letter (which used to parse "1e6" silently as 16).
+  assert.equal(rabCalc.parseNumberInput("1e6", dot), null);
+  assert.equal(rabCalc.parseNumberInput("1E6", {}), null);
 });
 
 /* -------------------------------------------------------------------------- */

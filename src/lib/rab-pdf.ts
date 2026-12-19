@@ -236,10 +236,14 @@ export function rabPdfFileName(detail: RabDocumentDetail): string {
   const source = detail.projectName || detail.title || "RAB";
   const slug = slugifyFileName(source, "Dokumen", 60);
 
-  const year = (detail.date || detail.createdAt || "").slice(0, 4);
-  const yearPart = /^\d{4}$/.test(year)
-    ? year
-    : String(new Date().getFullYear());
+  // A non-empty garbage `date` must not shadow a valid `createdAt` year.
+  const dateYear = (detail.date || "").slice(0, 4);
+  const createdYear = (detail.createdAt || "").slice(0, 4);
+  const yearPart = /^\d{4}$/.test(dateYear)
+    ? dateYear
+    : /^\d{4}$/.test(createdYear)
+      ? createdYear
+      : String(new Date().getFullYear());
 
   return `RAB_${slug}_${yearPart}.pdf`;
 }
@@ -391,8 +395,8 @@ function drawDocumentHeader(
     },
     {
       label: "TANGGAL",
-      // Both empty: formatDate("") throws on Invalid Date, so render the
-      // same em dash used by the other empty header cells.
+      // Both empty: render the same em dash used by the other empty header
+      // cells (formatDate itself also falls back to "—" on invalid input).
       value:
         detail.date || detail.createdAt
           ? formatDate(detail.date || detail.createdAt)

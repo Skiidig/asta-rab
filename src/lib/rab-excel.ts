@@ -105,12 +105,12 @@ const COLUMNS = [
   { wch: 20 },
 ];
 
-const FORMULA_TRIGGER = /^[\s]*[=+\-@\t\r]/;
+const FORMULA_TRIGGER = /^[\s]*[=+\-@|%\t\r]/;
 
 /**
  * Netralkan pemicu rumus spreadsheet (CWE-1236) pada sel teks bebas agar
- * nilai yang diawali `=`, `+`, `-`, `@`, tab, atau CR tidak dievaluasi sebagai
- * rumus saat berkas dibuka ulang atau dikonversi ke CSV.
+ * nilai yang diawali `=`, `+`, `-`, `@`, `|`, `%`, tab, atau CR tidak
+ * dievaluasi sebagai rumus saat berkas dibuka ulang atau dikonversi ke CSV.
  */
 export function sanitizeExcelText(value: string): string {
   if (!value) return value;
@@ -123,11 +123,14 @@ export function rabExcelFileName(detail: RabDocumentDetail): string {
   // Truncation on a separator boundary can leave a dangling "_" in the slug.
   const slug = slugifyFileName(source, "Dokumen", 60).replace(/_+$/, "") || "Dokumen";
 
-  const yearSource = detail.date || detail.createdAt || "";
-  const year = yearSource.slice(0, 4);
-  const yearPart = /^\d{4}$/.test(year)
-    ? year
-    : String(new Date().getFullYear());
+  // A non-empty garbage `date` must not shadow a valid `createdAt` year.
+  const dateYear = (detail.date || "").slice(0, 4);
+  const createdYear = (detail.createdAt || "").slice(0, 4);
+  const yearPart = /^\d{4}$/.test(dateYear)
+    ? dateYear
+    : /^\d{4}$/.test(createdYear)
+      ? createdYear
+      : String(new Date().getFullYear());
 
   return `RAB_${slug}_${yearPart}.xlsx`;
 }

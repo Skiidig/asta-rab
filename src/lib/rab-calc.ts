@@ -72,8 +72,19 @@ export function sanitizeNumber(value: number) {
  *  - `dotAsDecimal` untuk volume/koefisien: satu titik selalu desimal, jadi
  *    `0.333333` / `169.423201` / `12.345` tidak berubah menjadi angka ribuan.
  *    Pola ribuan multi-titik (`1.500.000`) tetap dikenali agar nilai tempelan
- *    dari format Indonesia tidak terbaca `1.5`.
- *  - Negative values are rejected (return `null`).
+ *    dari format Indonesia tidak terbaca `1.5`. Titik-titik berikutnya sesudah
+ *    titik desimal pertama dibuang (perilaku lama yang dipin `calc-core`:
+ *    `1.2.3` → `1.23` dalam mode ini).
+ *  - Negative values are rejected (return `null`), including accounting
+ *    parentheses (`(500)`), Unicode minus/dash signs, and any `-` sign.
+ *  - Scientific notation (`1e3`) is rejected instead of stripping the `e`.
+ *  - Indonesian trailing currency dash (`Rp 150.000,-`) is stripped first.
+ *  - Lone, repeated, leading, or trailing separators (`"."`, `".."`, `","`,
+ *    `",,"`, `"123."`, `".5"`) are rejected, never parsed as `0`.
+ *  - Mixed separators: the rightmost one is the decimal mark only when the
+ *    integer part before it is a valid thousands grouping
+ *    (`1,500.50` / `1.500,50` → `1500.5`); malformed groupings return `null`.
+ *    Multiple commas without a dot are likewise rejected (`1,500,500`).
  */
 export function parseNumberInput(
   raw: string,
@@ -82,16 +93,48 @@ export function parseNumberInput(
   const trimmed = raw.trim();
   if (trimmed === "") return null;
 
-  // Keep digits, separators and a leading minus so we can reject negatives.
-  const cleaned = trimmed.replace(/[^\d.,-]/g, "");
-  if (cleaned === "" || cleaned === "-") return null;
-  if (cleaned.startsWith("-")) return null;
+  // Accounting negatives, Unicode minus/dash signs, and scientific notation
+  // must never lose their sign/meaning when junk characters are stripped.
+  if (/[()]/.test(trimmed)) return null;
+  if (/[\u2212\u2013\u2014]/.test(trimmed)) return null;
+  if (/[eE]/.test(trimmed)) return null;
+
+  // Indonesian currency trailing dash: `Rp 150.000,-` / `150.000,-`.
+  const withoutTrailingDash = trimmed.replace(/,-\s*$/, "");
+
+  // Keep digits and separators; a minus survives only to be rejected below.
+  const cleaned = withoutTrailingDash.replace(/[^\d.,-]/g, "");
+  if (cleaned === "" || cleaned.includes("-")) return null;
+  if (!/\d/.test(cleaned)) return null;
+  if (/^[.,]/.test(cleaned) || /[.,]$/.test(cleaned)) return null;
+  if (cleaned.includes("..") || cleaned.includes(",,")) return null;
 
   let normalized: string;
 
-  if (cleaned.includes(",")) {
-    // Comma is the decimal mark; dots are thousands separators.
-    normalized = cleaned.replace(/\./g, "").replace(",", ".");
+  const hasComma = cleaned.includes(",");
+  const hasDot = cleaned.includes(".");
+
+  if (hasComma && hasDot) {
+    // Mixed separators: the rightmost separator is the decimal mark, but
+    // only if everything before it is a valid thousands grouping with the
+    // other separator (`^\d{1,3}(?:<sep>\d{3})+$`, first group `0` alone).
+    const decimalPos = Math.max(cleaned.lastIndexOf(","), cleaned.lastIndexOf("."));
+    const decimalSep = cleaned[decimalPos];
+    const thousandsSep = decimalSep === "," ? "." : ",";
+    const intPart = cleaned.slice(0, decimalPos);
+    const fracPart = cleaned.slice(decimalPos + 1);
+    if (!/^\d+$/.test(fracPart)) return null;
+    const groups = intPart.split(thousandsSep);
+    const validGrouping =
+      groups.length >= 2 &&
+      /^(?:0|[1-9]\d{0,2})$/.test(groups[0]) &&
+      groups.slice(1).every((group) => /^\d{3}$/.test(group));
+    if (!validGrouping) return null;
+    normalized = `${groups.join("")}.${fracPart}`;
+  } else if (hasComma) {
+    // Comma alone is the decimal mark; more than one comma is malformed.
+    if ((cleaned.match(/,/g) ?? []).length !== 1) return null;
+    normalized = cleaned.replace(",", ".");
   } else if (options.dotAsDecimal) {
     // Besaran (volume/koefisien): pola ribuan multi-titik Indonesia
     // (`1.500.000`) dibaca sebagai ribuan, bukan `1.5`. Satu titik tetap
