@@ -41,8 +41,15 @@ export function calculateRabTotal(items: Pick<RabWorkItem, "volume" | "unitPrice
 }
 
 export const DEFAULT_PPN_RATE = 11;
-/** Presisi desimal nominal RAB untuk penjumlahan exact (skala 6 desimal). */
-export const RAB_DECIMAL_SCALE = 6;
+/**
+ * Presisi desimal nominal RAB untuk penjumlahan exact (skala 8 desimal).
+ *
+ * `rab_items.volume` adalah `numeric(18,6)` dan `unit_price` adalah
+ * `numeric(16,2)`, sehingga hasil kali satu baris tepat sampai 8 desimal.
+ * View `rab_document_summaries` menghitung PPN dari subtotal exact 8 desimal
+ * tersebut; klien wajib memakai skala yang sama agar tidak selisih 1 sen.
+ */
+export const RAB_DECIMAL_SCALE = 8;
 
 export interface RabPpnConfig {
   ppnEnabled?: boolean;
@@ -59,8 +66,10 @@ const BIG_ZERO = BigInt(0);
 const BIG_ONE = BigInt(1);
 const BIG_TWO = BigInt(2);
 const BIG_TEN = BigInt(10);
-const PPN_DENOMINATOR = BigInt(100_000_000);
-const CENTS_TO_SIX_DECIMAL_SCALE = BigInt(10_000);
+/** 100 × 10^RAB_DECIMAL_SCALE: mengubah ticks berskala 10^8 × basis points ke sen. */
+const PPN_DENOMINATOR = BigInt(10_000_000_000);
+/** 10^(RAB_DECIMAL_SCALE - 2): mengubah sen ke skala nominal 8 desimal. */
+const CENTS_TO_RAB_SCALE = BigInt(1_000_000);
 const MAX_PERCENT = 100;
 
 function pow10(exponent: number): bigint {
@@ -136,7 +145,8 @@ export function normalizePercent(value: unknown, fallback = 0): number {
 /**
  * Hitung PPN dari subtotal yang sudah diketahui. `ppnAmount` dibulatkan
  * half-up ke 2 desimal (sen); `grandTotal` dijumlahkan dengan exact decimal
- * scaling 6 desimal agar tidak ada float noise (`0.1 + 0.2`).
+ * scaling 8 desimal agar tidak ada float noise (`0.1 + 0.2`) dan sama dengan
+ * view Postgres (`round(subtotal * ppn_rate / 100, 2)`).
  */
 export function calculateRabTotalsFromSubtotal(
   subtotal: number,
@@ -154,11 +164,10 @@ export function calculateRabTotalsFromSubtotal(
   }
 
   const subtotalScaled = decimalToScaledInteger(safeSubtotal, RAB_DECIMAL_SCALE);
-  const rateBasisPoints = decimalToScaledInteger(ppnRate, 2);
-  const ppnCents =
-    (subtotalScaled * rateBasisPoints + PPN_DENOMINATOR / BIG_TWO) /
-    PPN_DENOMINATOR;
-  const grandScaled = subtotalScaled + ppnCents * CENTS_TO_SIX_DECIMAL_SCALE;
+  const { ppnCents, grandScaled } = applyPpnToScaledSubtotal(
+    subtotalScaled,
+    ppnRate,
+  );
 
   return {
     subtotal: safeSubtotal,
@@ -169,12 +178,79 @@ export function calculateRabTotalsFromSubtotal(
   };
 }
 
-/** Hitung `subtotal`, `ppnAmount`, dan `grandTotal` RAB dari item + konfigurasi PPN. */
+function applyPpnToScaledSubtotal(subtotalScaled: bigint, ppnRate: number) {
+  const rateBasisPoints = decimalToScaledInteger(ppnRate, 2);
+  const ppnCents =
+    (subtotalScaled * rateBasisPoints + PPN_DENOMINATOR / BIG_TWO) /
+    PPN_DENOMINATOR;
+  const grandScaled = subtotalScaled + ppnCents * CENTS_TO_RAB_SCALE;
+  return { ppnCents, grandScaled };
+}
+
+/**
+ * Exact scaled line amount at `RAB_DECIMAL_SCALE` decimals, rounded half-up.
+ * Inputs are sanitized non-negative numbers; product is computed in BigInt so
+ * large DB-valid values do not lose precision through binary floats.
+ */
+function scaledLineAmount(volume: number, unitPrice: number): bigint {
+  const volumeScaled = decimalToScaledInteger(volume, RAB_DECIMAL_SCALE);
+  const priceScaled = decimalToScaledInteger(unitPrice, RAB_DECIMAL_SCALE);
+  const product = volumeScaled * priceScaled;
+  const divisor = pow10(RAB_DECIMAL_SCALE);
+  const quotient = product / divisor;
+  const remainder = product % divisor;
+  return remainder * BIG_TWO >= divisor ? quotient + BIG_ONE : quotient;
+}
+
+/**
+ * Hitung `subtotal`, `ppnAmount`, dan `grandTotal` RAB dari item + konfigurasi
+ * PPN.
+ *
+ * Saat PPN aktif, subtotal dijumlahkan exact dari produk desimal tiap baris
+ * (skala 8 desimal) agar PPN dan grand total identik dengan view database.
+ * Saat PPN nonaktif, perilaku lama (`calculateRabTotal`) dipertahankan.
+ */
 export function calculateRabTotals(
   items: Pick<RabWorkItem, "volume" | "unitPrice">[],
   config: RabPpnConfig = {},
 ): RabTotals {
-  return calculateRabTotalsFromSubtotal(calculateRabTotal(items), config);
+  const ppnEnabled = config.ppnEnabled === true;
+  const ppnRate = normalizePercent(
+    config.ppnRate ?? DEFAULT_PPN_RATE,
+    DEFAULT_PPN_RATE,
+  );
+
+  if (!ppnEnabled || ppnRate === 0) {
+    const subtotal = calculateRabTotal(items);
+    return { subtotal, ppnAmount: 0, grandTotal: subtotal };
+  }
+
+  let subtotalScaled = BIG_ZERO;
+  for (const item of items) {
+    subtotalScaled += scaledLineAmount(
+      sanitizeNumber(item.volume),
+      sanitizeNumber(item.unitPrice),
+    );
+  }
+
+  if (subtotalScaled === BIG_ZERO) {
+    return { subtotal: 0, ppnAmount: 0, grandTotal: 0 };
+  }
+
+  const { ppnCents, grandScaled } = applyPpnToScaledSubtotal(
+    subtotalScaled,
+    ppnRate,
+  );
+
+  return {
+    subtotal: Number(
+      scaledIntegerToDecimal(subtotalScaled, RAB_DECIMAL_SCALE),
+    ),
+    ppnAmount: Number(scaledIntegerToDecimal(ppnCents, 2)),
+    grandTotal: Number(
+      scaledIntegerToDecimal(grandScaled, RAB_DECIMAL_SCALE),
+    ),
+  };
 }
 
 /** Number of line items that contain any content. */

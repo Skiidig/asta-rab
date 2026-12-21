@@ -284,6 +284,29 @@ test("edge/rab: 6-decimal volume x 2-decimal price with 12% PPN stays finite and
   assert.equal(typeof totals.grandTotal, "number");
 });
 
+test("edge/rab: PPN matches exact 8-decimal database arithmetic at the cent boundary", () => {
+  // Reproduces the H-1 audit fixture: exact subtotal has 8 decimals
+  // (numeric(18,6) x numeric(16,2)); 11% of it lands 1.7e-8 above the
+  // half-cent boundary, so the database view rounds PPN up to .86.
+  const rows = [
+    item(99.299304, 59535.73),
+    item(307.843268, 110150.0),
+    item(142.057435, 437029.65),
+    item(198.413212, 538125.98),
+  ];
+  const totals = calc.calculateRabTotals(rows, { ppnEnabled: true, ppnRate: 11 });
+  assert.equal(totals.subtotal, 208675407.77272743);
+  assert.equal(totals.ppnAmount, 22954294.86);
+  assert.equal(totals.grandTotal, Number("231629702.63272743"));
+
+  const fromSubtotal = calc.calculateRabTotalsFromSubtotal(208675407.77272743, {
+    ppnEnabled: true,
+    ppnRate: 11,
+  });
+  assert.equal(fromSubtotal.ppnAmount, 22954294.86);
+  assert.equal(fromSubtotal.grandTotal, Number("231629702.63272743"));
+});
+
 test("edge/rab: calculateRabTotalsFromSubtotal handles zero, negative and fractional subtotals", () => {
   assert.deepEqual(calc.calculateRabTotalsFromSubtotal(200, { ppnEnabled: true, ppnRate: 11 }), {
     subtotal: 200,
