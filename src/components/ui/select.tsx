@@ -86,7 +86,7 @@ function SelectItem({
       data-slot="select-item"
       className={cn(
         "relative flex cursor-default items-center rounded-md py-2 pr-8 pl-2.5 text-[13px] outline-none select-none",
-        "data-[highlighted]:bg-foreground/[0.05] data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+        "data-[highlighted]:bg-foreground/[0.08] data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
         className,
       )}
       {...props}

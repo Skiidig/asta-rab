@@ -135,6 +135,7 @@ export function NumberInput({
       className={cn(
         "h-9 w-full rounded-md border border-transparent bg-transparent px-2 text-right text-[13px] text-foreground tabular-nums outline-none transition-colors",
         "hover:border-border focus-visible:border-primary focus-visible:bg-surface focus-visible:ring-2 focus-visible:ring-primary/20",
+        "aria-invalid:border-danger aria-invalid:ring-2 aria-invalid:ring-danger/20",
         "placeholder:text-muted-foreground",
         "disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-transparent",
         className,

@@ -66,7 +66,7 @@ function DropdownMenuItem({
       data-slot="dropdown-menu-item"
       className={cn(
         "relative flex cursor-default items-center gap-2 rounded-md px-2.5 py-2 text-[13px] outline-none select-none",
-        "data-[highlighted]:bg-foreground/[0.05] data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+        "data-[highlighted]:bg-foreground/[0.08] data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
         "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
         variant === "destructive" &&
           "text-danger data-[highlighted]:bg-danger-soft [&_svg]:text-danger",
@@ -86,7 +86,7 @@ function DropdownMenuCheckboxItem({
     <MenuPrimitive.CheckboxItem
       className={cn(
         "relative flex cursor-default items-center gap-2 rounded-md py-2 pr-2.5 pl-8 text-[13px] outline-none select-none",
-        "data-[highlighted]:bg-foreground/[0.05] data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+        "data-[highlighted]:bg-foreground/[0.08] data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
         className,
       )}
       {...props}

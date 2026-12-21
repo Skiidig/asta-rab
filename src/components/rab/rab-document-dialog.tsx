@@ -59,7 +59,7 @@ export function RabDocumentDialog({
   /** Preselects a project when creating from a project page. */
   initialProjectId?: string;
 }) {
-  const { projects, status, error } = useData();
+  const { projects, status, error, refresh } = useData();
   const [saving, setSaving] = useState(false);
 
   if (!open) return null;
@@ -72,7 +72,7 @@ export function RabDocumentDialog({
 
   return (
     <Dialog open onOpenChange={handleOpenChange}>
-      <DialogContent aria-busy={saving || undefined}>
+      <DialogContent aria-busy={status === "loading" || saving || undefined}>
         {status !== "ready" ? (
           <>
             <DialogHeader>
@@ -88,6 +88,11 @@ export function RabDocumentDialog({
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
+              {status === "error" ? (
+                <Button variant="secondary" onClick={() => void refresh()}>
+                  Coba lagi
+                </Button>
+              ) : null}
               <Button variant="secondary" onClick={() => handleOpenChange(false)}>
                 Tutup
               </Button>
