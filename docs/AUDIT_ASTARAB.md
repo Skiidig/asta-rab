@@ -145,6 +145,11 @@ Mirror `RabDocumentDialog`: `maxLength={DB_LIMITS.documentTitle}` on the title i
 | M-14 | `src/components/rab/editor/document-header.tsx` | Title commit happens on blur/Enter. Navigating away with the browser Back button while an inline title edit is active can lose the draft text (no commit). | Edge; title reverts to saved value on next mount. |
 | M-15 | `src/components/rab/editor/group-dialogs.tsx` | Group-name inputs have `maxLength={250}` but no inline length message (browser truncates silently). | Acceptable; DB limit matches. |
 | M-16 | `src/components/settings/settings-view.tsx` | Company name/address/phone/email inputs have no `maxLength` (persisted to Supabase user metadata, not a DB table). Very long values can be saved into `user_metadata` and break PDF/Excel header layout (text is wrapped/split, but header space is not bounded). | Low-impact cosmetic/UX. |
+| M-17 | `supabase/migrations/0007_workspace_summary.sql:13-25`, `supabase/migrations/0008_privilege_and_schema_reconcile.sql:86-103` vs `0009_ahsp_overhead_ppn.sql` | Re-running 0007 or 0008 after 0009 recreates `rab_document_summaries` **without** `ppn_enabled, ppn_rate, subtotal, ppn_amount`, silently downgrading the view. Both old files claim to be idempotent. The client then falls back via `isMissingSummaryViewError` and computes PPN locally. | Confirmed by independent sub-audit. Do not edit old migrations; add a forward migration or document “apply in order, never rerun 0007/0008 after 0009”. |
+| M-18 | `supabase/migrations/0008_privilege_and_schema_reconcile.sql:26-58` vs `:123-153` | Preflight guard only checks `user_id`, status, null units and `unit_price`; the 20 text-length constraints it later validates are not pre-checked, so legacy over-length text fails at `validate constraint` instead of the intended early guard. | Medium/Low: transaction still fails without partial schema change, but message is generic. |
+| M-19 | `src/lib/supabase/data.ts:810-851` | `updateWorkItemsStructureRecord` updates rows in chunks of 25 with `Promise.all`, no transaction/RPC. If one row fails mid-way, earlier rows are committed while callers only commit local state after full success. | Hierarchy in DB vs memory can diverge until reload. Medium. |
+| M-20 | `src/lib/supabase/shared.ts:10-15`, `src/lib/supabase/data.ts:160-183` | `asNonNegativeNumber` converts `numeric(18,6)` volume and `numeric(16,2)` price to IEEE-754 doubles. At DB-valid extremes (`~1e12` volume, `~1e14` price) the 6th decimal / cents are lost; a read followed by a write can rewrite a rounded value. | Limited to extreme values, but they pass schema. Medium. |
+| M-21 | `src/lib/supabase/data.ts:549-553, 639-643, 853-857` | Delete helpers do not verify that a row was deleted; PostgREST returns no error for a 0-row delete (missing or RLS-hidden id), so the UI can report a delete that matched nothing. | Medium/Low. Chain `.select("id")` and throw when empty. |
 
 ---
 
@@ -162,6 +167,14 @@ Mirror `RabDocumentDialog`: `maxLength={DB_LIMITS.documentTitle}` on the title i
 | L-8 | `src/lib/supabase/data.ts:94-100` | `documentNumber` derives the year from `new Date(createdAt).getFullYear()` (local time) from a UTC timestamp; deterministic per timezone, but the number is cosmetic only. |
 | L-9 | `src/components/providers/theme-provider.tsx` | Theme is applied in a client effect, so first paint can flash the default theme if the stored theme differs (standard next-themes trade-off; no layout shift of content). |
 | L-10 | `src/hooks/use-ahsp.ts`, `src/hooks/use-catalog.ts` | Module-level caches are cleared on sign-out/user switch via `session-caches`; no persistence, so a hard reload drops caches (expected). |
+| L-11 | `src/lib/save-queue.ts:255-269, 293-325` | Edits merged while a write is in flight and then fail keep the merged patch with an error and no debounce timer; retry stays manual (visible error + Coba lagi). |
+| L-12 | `src/components/rab/editor/number-input.tsx:128,135-141` | `aria-invalid` is set for an unparseable draft but the class list has no `aria-invalid:` styling, so invalid numeric drafts look identical to valid ones. |
+| L-13 | `src/components/rab/rab-document-dialog.tsx:62,75-95` | When the project list fails to load, the dialog shows only “Tutup” (no retry) and `aria-busy` ignores the loading state. |
+| L-14 | `src/components/dashboard/dashboard-view.tsx:142-145` | Dashboard renders `ProjectTable` (`min-w-[760px]`) at all widths, while `/projects` swaps to `ProjectCard` below `md`. |
+| L-15 | `src/components/ui/dropdown-menu.tsx:69,89`, `src/components/ui/select.tsx:89` | Keyboard highlight uses `bg-foreground/[0.05]` only; weak focus cue inside menus/selects. |
+| L-16 | `src/components/rab/editor/document-header.tsx:126`, `projects/project-detail-view.tsx:111`, `ahsp/ahsp-editor.tsx:224` | Long unbroken titles lack `break-words` (200-char DB limit) and can widen the page at 360px. |
+| L-17 | `src/components/projects/project-table.tsx:73-86`, `dashboard/recent-documents-card.tsx:52`, `ahsp/ahsp-editor.tsx:408`, `rab/editor/rab-summary.tsx:206-208`, `rab/duplicate-document-dialog.tsx:77` | Truncated cells lack `title` tooltips and several count strings lack `tabular-nums`. |
+| L-18 | Dialog forms (`project-form-dialog`, `rab-document-dialog`, `catalog-form-dialog`, `ahsp-form-dialog`, `ahsp-component-dialog` vs `duplicate-document-dialog`, `group-dialogs`, pickers) | Body top spacing varies (`py-5` vs `pt-4 pb-5`); 4px visual inconsistency. |
 
 ---
 
@@ -233,4 +246,9 @@ Each commit is followed by `npm run typecheck`, `npm run lint`, `npm test`, `npm
 
 ## Addendum — independent sub-audit notes
 
-Two read-only sub-audits were dispatched in parallel (Supabase/numeric consistency and UI/UX states). Their verified findings, if any, are appended here before Phase 3 starts.
+Two read-only sub-audits were dispatched in parallel:
+
+1. **Security / numeric / export consistency lane** — found no new Critical/High issue beyond H-1..H-3. It added M-17..M-21 and L-11 above (migration rerun downgrade of the summary view, 0008 preflight gap, non-atomic structure updates, double precision loss at DB extremes, unverified deletes). RLS policies, auth cache clearing, legacy snapshot binding, Excel/PDF formula generation and compare summaries were re-checked and confirmed solid.
+2. **UI/UX states and responsive lane** — confirmed loading/empty/error triplets, `tabular-nums` on primary money columns, scroll wrappers and dialog footers are solid. It added L-12..L-18 above (invalid numeric draft feedback, project-load error dead end in `RabDocumentDialog`, dashboard table at 360px, weak menu highlight, long-title wrapping, missing tooltips/count `tabular-nums`, dialog body spacing).
+
+These findings are Medium/Low by the sprint's scope; they are recorded here and, where low-risk, addressed in the dedicated Surgical UI/UX Polish sub-phase (separate commits). Migration-related findings (M-17/M-18) are left as documentation because existing migration files must not be edited.
