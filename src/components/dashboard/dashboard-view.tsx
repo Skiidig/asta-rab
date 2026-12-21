@@ -152,7 +152,12 @@ export function DashboardView() {
                     <ProjectCard key={project.id} project={project} />
                   ))}
                 </div>
-              ) : null}
+              ) : (
+                <p className="px-4 pb-4 text-[13px] text-muted-foreground md:hidden">
+                  Belum ada proyek. Buat proyek pertama Anda untuk mulai
+                  menyusun RAB.
+                </p>
+              )}
             </Card>
 
             <div className="flex min-w-0 flex-col gap-6">
