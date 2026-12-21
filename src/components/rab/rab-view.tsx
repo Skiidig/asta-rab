@@ -88,10 +88,12 @@ export function RabView() {
             <SummaryItem
               label="Belum ada item"
               value={String(documents.filter((d) => d.itemCount === 0).length)}
+              className="border-t border-border sm:border-t-0"
             />
             <SummaryItem
               label="Total estimasi"
               value={formatIDRMoney(documents.reduce((sum, d) => sum + d.total, 0))}
+              className="border-t border-border sm:border-t-0"
             />
           </div>
 
@@ -169,7 +171,10 @@ function SummaryItem({
     <div className={className}>
       <div className="px-5 py-4">
         <p className="text-xs text-muted-foreground">{label}</p>
-        <p className="mt-1 truncate text-[15px] font-semibold text-foreground tabular-nums">
+        <p
+          className="mt-1 truncate text-[15px] font-semibold text-foreground tabular-nums"
+          title={value}
+        >
           {value}
         </p>
       </div>

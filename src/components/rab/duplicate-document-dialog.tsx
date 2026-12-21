@@ -74,8 +74,9 @@ export function DuplicateDocumentDialog({
         <DialogHeader>
           <DialogTitle>Duplikat dokumen RAB</DialogTitle>
           <DialogDescription>
-            Salinan berisi seluruh {document.itemCount} item pekerjaan dari
-            dokumen asal. Dokumen asal tidak diubah.
+            Salinan berisi seluruh{" "}
+            <span className="tabular-nums">{document.itemCount}</span> item
+            pekerjaan dari dokumen asal. Dokumen asal tidak diubah.
           </DialogDescription>
         </DialogHeader>
 

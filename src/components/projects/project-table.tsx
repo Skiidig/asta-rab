@@ -70,18 +70,25 @@ export function ProjectTable({
               <TableCell className="max-w-[260px]">
                 <Link
                   href={`/projects/${project.id}`}
+                  title={project.name}
                   className="group block truncate font-medium text-foreground hover:text-primary"
                 >
                   {project.name}
                 </Link>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-xs text-muted-foreground tabular-nums">
                   {project.documentCount} dokumen RAB
                 </span>
               </TableCell>
-              <TableCell className="max-w-[180px] truncate text-muted-foreground">
+              <TableCell
+                className="max-w-[180px] truncate text-muted-foreground"
+                title={project.client || undefined}
+              >
                 {project.client || "—"}
               </TableCell>
-              <TableCell className="max-w-[200px] truncate text-muted-foreground">
+              <TableCell
+                className="max-w-[200px] truncate text-muted-foreground"
+                title={project.location || undefined}
+              >
                 {project.location || "—"}
               </TableCell>
               <TableCell className="whitespace-nowrap text-muted-foreground">

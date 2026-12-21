@@ -49,7 +49,7 @@ export function RecentDocumentsCard({
                   <span className="line-clamp-2 break-words">
                     {document.projectName}
                   </span>
-                  <span className="mt-0.5 block">{document.itemCount} item</span>
+                  <span className="mt-0.5 block tabular-nums">{document.itemCount} item</span>
                 </span>
               </span>
               <ArrowUpRight

@@ -123,7 +123,7 @@ export function DocumentHeader({
                 type="button"
                 onClick={beginEditing}
                 title="Klik untuk mengubah judul"
-                className="mt-2 block max-w-full rounded-md text-left text-xl font-semibold tracking-tight text-foreground transition-colors hover:text-primary sm:text-[22px]"
+                className="mt-2 block max-w-full rounded-md text-left text-xl font-semibold tracking-tight break-words text-foreground transition-colors hover:text-primary sm:text-[22px]"
               >
                 {title}
                 <span className="ml-2 align-middle text-xs font-normal text-muted-foreground">

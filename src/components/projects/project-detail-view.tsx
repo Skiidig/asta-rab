@@ -108,7 +108,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
             <div className="flex flex-wrap items-center gap-2">
               <ProjectStatusBadge status={project.status} />
             </div>
-            <h2 className="mt-2 text-xl font-semibold tracking-tight text-foreground sm:text-[22px]">
+            <h2 className="mt-2 text-xl font-semibold tracking-tight break-words text-foreground sm:text-[22px]">
               {project.name}
             </h2>
             <p className="mt-1 text-[13px] text-muted-foreground">{project.client}</p>

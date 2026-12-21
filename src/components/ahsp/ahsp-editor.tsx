@@ -221,7 +221,7 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
                 per {analysis.unit}
               </span>
             </div>
-            <h2 className="mt-2 text-xl font-semibold tracking-tight text-foreground sm:text-[22px]">
+            <h2 className="mt-2 text-xl font-semibold tracking-tight break-words text-foreground sm:text-[22px]">
               {analysis.name}
             </h2>
             {analysis.description ? (
@@ -404,7 +404,7 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
                 <p className="text-[13px] text-muted-foreground">
                   Total harga satuan pekerjaan
                 </p>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-xs text-muted-foreground tabular-nums">
                   {analysis.components.length} komponen · per {analysis.unit}
                 </p>
               </div>

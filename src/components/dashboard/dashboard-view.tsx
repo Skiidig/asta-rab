@@ -16,6 +16,7 @@ import { MigrationBanner } from "@/components/dashboard/migration-banner";
 import { useAuth } from "@/components/providers/auth-provider";
 import { useData } from "@/components/providers/data-provider";
 import { ProjectFormDialog } from "@/components/projects/project-form-dialog";
+import { ProjectCard } from "@/components/projects/project-card";
 import { ProjectTable } from "@/components/projects/project-table";
 import { DataError } from "@/components/shared/data-error";
 import { PageHeader } from "@/components/shared/page-header";
@@ -139,10 +140,19 @@ export function DashboardView() {
                   <ArrowRight />
                 </ButtonLink>
               </CardHeader>
-              <ProjectTable
-                projects={recentProjects}
-                className="rounded-none border-x-0 border-b-0 shadow-none"
-              />
+              <div className="hidden md:block">
+                <ProjectTable
+                  projects={recentProjects}
+                  className="rounded-none border-x-0 border-b-0 shadow-none"
+                />
+              </div>
+              {recentProjects.length > 0 ? (
+                <div className="grid gap-3 px-4 pb-4 sm:grid-cols-2 md:hidden">
+                  {recentProjects.map((project) => (
+                    <ProjectCard key={project.id} project={project} />
+                  ))}
+                </div>
+              ) : null}
             </Card>
 
             <div className="flex min-w-0 flex-col gap-6">

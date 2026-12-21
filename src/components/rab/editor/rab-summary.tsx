@@ -203,7 +203,7 @@ export function RabSummary({
         >
           Rekap Anggaran per Kelompok
         </h3>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground tabular-nums">
           {summary.rows.length} kelompok · {summary.itemCount} item pekerjaan
         </p>
       </div>
