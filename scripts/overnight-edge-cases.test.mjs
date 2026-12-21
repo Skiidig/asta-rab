@@ -80,6 +80,7 @@ const rabExcel = core.load("src/lib/rab-excel.ts");
 const rabPdf = core.load("src/lib/rab-pdf.ts");
 const rabCompare = core.load("src/lib/rab-compare.ts");
 const hierarchy = core.load("src/lib/rab-hierarchy.ts");
+const excelImport = core.load("src/lib/excel-import.ts");
 
 const EMPTY_PROFILE = { name: "", address: "", phone: "", email: "", currency: "IDR" };
 
@@ -577,6 +578,29 @@ test("edge/excel: long description/group text is preserved and formula-like text
   assert.ok(strings.includes(longGroup));
   assert.ok(strings.includes("'=SUM(A1:A2)"));
   assert.ok(!strings.includes("=SUM(A1:A2)"));
+});
+
+test("edge/excel: import classifier rejects prices/volumes outside DB numeric bounds before commit", () => {
+  const matrix = [
+    ["No", "Uraian Pekerjaan", "Volume", "Satuan", "Harga Satuan", "Jumlah Harga"],
+    [1, "Harga di atas batas", 1, "m2", 100000000000000, null],
+    [2, "Volume di atas batas", 1000000000000, "m3", 1000, null],
+    [3, "Tepat di bawah batas", 999999999999.99, "m3", 99999999999999.9, null],
+    [4, "Normal", 2, "m2", 5000, 10000],
+  ];
+  const mapping = excelImport.mapColumns(excelImport.resolveHeader(matrix, 0).labels);
+  const plan = excelImport.classifyImportMatrix(matrix, mapping, 0);
+
+  assert.deepEqual(plan.items.map((row) => row.rowNumber), [4, 5]);
+  assert.equal(plan.counts.item, 2);
+  assert.equal(plan.counts.problem, 2);
+
+  const priceProblem = plan.problems.find((row) => row.rowNumber === 2);
+  const volumeProblem = plan.problems.find((row) => row.rowNumber === 3);
+  assert.ok(priceProblem, "price over numeric(16,2) must be a problem row");
+  assert.ok(volumeProblem, "volume over numeric(18,6) must be a problem row");
+  assert.match(priceProblem.reasons.join(" "), /Harga satuan.*batas/i);
+  assert.match(volumeProblem.reasons.join(" "), /Volume.*batas/i);
 });
 
 test("edge/excel: zero-volume and zero-price rows export numeric zeros without NaN", async () => {

@@ -31,6 +31,18 @@ export const DB_LIMITS = {
   ahspComponentUnit: 64,
 } as const;
 
+/**
+ * Batas atas angka `numeric` Postgres untuk kolom RAB (lihat
+ * `supabase/schema.sql`): `volume numeric(18,6)` memuat < 1e12 dan
+ * `unit_price numeric(16,2)` memuat < 1e14. Batas dipakai eksklusif karena
+ * angka JS `number` di dekat batas dibulatkan ke atas oleh representasi
+ * biner; nilai yang lolos perbandingan ini pasti muat di kolom.
+ */
+export const DB_NUMERIC_BOUNDS = {
+  rabVolumeExclusive: 1_000_000_000_000,
+  rabUnitPriceExclusive: 100_000_000_000_000,
+} as const;
+
 /** Potong teks agar tidak melewati batas panjang kolom database. */
 export function clampDbText(
   value: string | null | undefined,

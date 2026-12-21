@@ -1,6 +1,6 @@
 import type { Cell as ExcelCell, Worksheet } from "exceljs";
 
-import { DB_LIMITS } from "./db-limits";
+import { DB_LIMITS, DB_NUMERIC_BOUNDS } from "./db-limits";
 import { RAB_UNITS, calculateItemAmount } from "./rab-calc";
 import { effectiveHierarchyPath } from "./rab-hierarchy";
 import type { RabUnit } from "../types";
@@ -1275,6 +1275,31 @@ export function classifyImportMatrix(
 
     if (lengthReasons.length > 0) {
       reasons.push(...lengthReasons);
+      if (kind === "item") kind = "problem";
+    }
+
+    // Guard batas numerik DB (schema.sql): volume numeric(18,6) dan
+    // unit_price numeric(16,2). Nilai di atas batas akan ditolak Postgres
+    // dengan 22003 saat insert; tolak di sini agar rollback tidak terpicu.
+    const rangeReasons: string[] = [];
+    if (kind === "item" || kind === "problem") {
+      if (volume !== null && volume >= DB_NUMERIC_BOUNDS.rabVolumeExclusive) {
+        rangeReasons.push(
+          "Volume melebihi batas maksimum database (maks. 999.999.999.999,999999)",
+        );
+      }
+      if (
+        unitPrice !== null &&
+        unitPrice >= DB_NUMERIC_BOUNDS.rabUnitPriceExclusive
+      ) {
+        rangeReasons.push(
+          "Harga satuan melebihi batas maksimum database (maks. Rp 99.999.999.999.999,99)",
+        );
+      }
+    }
+
+    if (rangeReasons.length > 0) {
+      reasons.push(...rangeReasons);
       if (kind === "item") kind = "problem";
     }
 
