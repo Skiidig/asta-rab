@@ -309,6 +309,31 @@ test("edge/rab: PPN matches exact 8-decimal database arithmetic at the cent boun
   assert.equal(fromSubtotal.grandTotal, Number("231629702.63272743"));
 });
 
+test("edge/rab: exact totals survive Number rounding of a long subtotal (editor must use totals object)", () => {
+  const rows = [item(1, 208675407.49), item(0.000001, 9999.99)];
+  const totals = calc.calculateRabTotals(rows, { ppnEnabled: true, ppnRate: 11 });
+  assert.equal(totals.subtotal, 208675407.5);
+  assert.equal(totals.ppnAmount, 22954294.82);
+  assert.equal(totals.grandTotal, 231629702.32);
+
+  // Re-deriving PPN from the rounded Number subtotal is the off-by-1-cent
+  // path the editor components used to take; the exact totals object avoids it.
+  const fromRounded = calc.calculateRabTotalsFromSubtotal(totals.subtotal, {
+    ppnEnabled: true,
+    ppnRate: 11,
+  });
+  assert.equal(fromRounded.ppnAmount, 22954294.83);
+  assert.notEqual(fromRounded.ppnAmount, totals.ppnAmount);
+});
+
+test("edge/rab: PPN 0% enabled still uses exact decimal subtotal (no float noise)", () => {
+  const totals = calc.calculateRabTotals([item(1, 0.1), item(1, 0.2)], {
+    ppnEnabled: true,
+    ppnRate: 0,
+  });
+  assert.deepEqual(totals, { subtotal: 0.3, ppnAmount: 0, grandTotal: 0.3 });
+});
+
 test("edge/rab: calculateRabTotalsFromSubtotal handles zero, negative and fractional subtotals", () => {
   assert.deepEqual(calc.calculateRabTotalsFromSubtotal(200, { ppnEnabled: true, ppnRate: 11 }), {
     subtotal: 200,
@@ -712,7 +737,7 @@ test("edge/pdf: body cells format fractional volume and rupiah consistently", ()
   ]);
 });
 
-test("edge/pdf: long description row renders taller content without throwing", async () => {
+test("edge/pdf: long description is clamped and still renders without throwing", async () => {
   const longDescription = "Pekerjaan ".repeat(120).trim();
   const detail = makeDetail(
     [makeItem("a", { description: longDescription }), makeItem("b", { description: "Singkat", unitPrice: 500 })],

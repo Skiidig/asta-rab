@@ -207,8 +207,10 @@ function scaledLineAmount(volume: number, unitPrice: number): bigint {
  * PPN.
  *
  * Saat PPN aktif, subtotal dijumlahkan exact dari produk desimal tiap baris
- * (skala 8 desimal) agar PPN dan grand total identik dengan view database.
- * Saat PPN nonaktif, perilaku lama (`calculateRabTotal`) dipertahankan.
+ * (skala 8 desimal) sehingga PPN dan grand total sama dengan view database
+ * untuk input pada presisi kolom DB (volume maks. 6 desimal, harga maks. 2
+ * desimal). Saat PPN nonaktif, perilaku lama (`calculateRabTotal`)
+ * dipertahankan.
  */
 export function calculateRabTotals(
   items: Pick<RabWorkItem, "volume" | "unitPrice">[],
@@ -220,7 +222,7 @@ export function calculateRabTotals(
     DEFAULT_PPN_RATE,
   );
 
-  if (!ppnEnabled || ppnRate === 0) {
+  if (!ppnEnabled) {
     const subtotal = calculateRabTotal(items);
     return { subtotal, ppnAmount: 0, grandTotal: subtotal };
   }

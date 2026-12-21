@@ -58,6 +58,7 @@ import {
   DEFAULT_PPN_RATE,
   normalizePercent,
   RAB_UNITS,
+  type RabTotals,
 } from "@/lib/rab-calc";
 import { formatVolumeForDisplay } from "@/lib/volume-format";
 import {
@@ -766,6 +767,7 @@ export function WorkItemsTable({
   items,
   displayRows: providedDisplayRows,
   total,
+  totals,
   ppnEnabled,
   ppnRate,
   onChangeItem,
@@ -787,6 +789,9 @@ export function WorkItemsTable({
   displayRows?: DisplayRow[];
   /** Subtotal pra-PPN dari item dokumen (sumber yang sama dengan tabel). */
   total: number;
+  /** Total exact terkomputasi (8 desimal) agar PPN tidak dihitung ulang dari
+   * subtotal `number` yang sudah dibulatkan. */
+  totals?: RabTotals;
   /** true bila PPN diterapkan pada footer; absen berarti nonaktif. */
   ppnEnabled?: boolean;
   /** Tarif PPN 0..100; absen berarti default 11%. */
@@ -862,9 +867,10 @@ export function WorkItemsTable({
   const ppnTotals = useMemo(
     () =>
       showPpn
-        ? calculateRabTotalsFromSubtotal(total, { ppnEnabled: true, ppnRate })
+        ? (totals ??
+          calculateRabTotalsFromSubtotal(total, { ppnEnabled: true, ppnRate }))
         : null,
-    [showPpn, total, ppnRate],
+    [showPpn, totals, total, ppnRate],
   );
   const ppnRateLabel = formatPercentLabel(
     normalizePercent(ppnRate ?? DEFAULT_PPN_RATE, DEFAULT_PPN_RATE),

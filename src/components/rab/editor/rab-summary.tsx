@@ -15,6 +15,7 @@ import {
   calculateRabTotalsFromSubtotal,
   DEFAULT_PPN_RATE,
   normalizePercent,
+  type RabTotals,
 } from "@/lib/rab-calc";
 import {
   summarizeGroups,
@@ -109,6 +110,7 @@ export function RabSummary({
   items,
   displayRows,
   total,
+  totals,
   ppnEnabled,
   ppnRate,
   onPpnChange,
@@ -119,6 +121,9 @@ export function RabSummary({
   displayRows?: DisplayRow[];
   /** Subtotal pra-PPN dari `calculateRabTotal` (sumber yang sama dengan tabel). */
   total: number;
+  /** Total exact terkomputasi (8 desimal) agar PPN tidak dihitung ulang dari
+   * subtotal `number` yang sudah dibulatkan. */
+  totals?: RabTotals;
   /** true bila PPN diterapkan pada dokumen; absen berarti nonaktif. */
   ppnEnabled?: boolean;
   /** Tarif PPN 0..100; absen berarti default 11%. */
@@ -134,14 +139,15 @@ export function RabSummary({
     () => (displayRows ? summarizeDisplayRows(displayRows) : summarizeGroups(items)),
     [displayRows, items],
   );
-  const subtotal = total || 0;
   const ppnActive = ppnEnabled === true;
+  const subtotal = (ppnActive && totals ? totals.subtotal : total) || 0;
   const ppnTotals = useMemo(
     () =>
       ppnActive
-        ? calculateRabTotalsFromSubtotal(subtotal, { ppnEnabled: true, ppnRate })
+        ? (totals ??
+          calculateRabTotalsFromSubtotal(subtotal, { ppnEnabled: true, ppnRate }))
         : null,
-    [ppnActive, subtotal, ppnRate],
+    [ppnActive, totals, subtotal, ppnRate],
   );
   const ppnRateLabel = formatPercentLabel(
     normalizePercent(ppnRate ?? DEFAULT_PPN_RATE, DEFAULT_PPN_RATE),

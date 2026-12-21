@@ -481,6 +481,7 @@ export function RabEditor({ documentId }: { documentId: string }) {
             items={items}
             displayRows={displayRows}
             total={totals.subtotal}
+            totals={totals}
             ppnEnabled={ppnEnabled}
             ppnRate={ppnRate}
             onChangeItem={handleChangeItem}
@@ -505,6 +506,7 @@ export function RabEditor({ documentId }: { documentId: string }) {
           items={items}
           displayRows={displayRows}
           total={totals.subtotal}
+          totals={totals}
           ppnEnabled={ppnEnabled}
           ppnRate={ppnRate}
           onPpnChange={handlePpnChange}

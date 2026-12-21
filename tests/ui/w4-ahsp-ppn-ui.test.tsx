@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { formatIDRMoney } from "@/lib/format";
-import { calculateRabTotal } from "@/lib/rab-calc";
+import { calculateRabTotal, calculateRabTotals } from "@/lib/rab-calc";
 import type {
   AhspAnalysisDetail,
   RabDocumentDetail,
@@ -892,5 +892,68 @@ describe("CompareDocumentsDialog PPN summary", () => {
     expect(Object.prototype.hasOwnProperty.call(input, "ppn")).toBe(false);
     expect(input.result.baselineTotal).toBe(1000);
     expect(input.result.comparisonTotal).toBe(2000);
+  });
+});
+
+describe("RabSummary/WorkItemsTable exact totals (adversarial review)", () => {
+  it("uses precomputed exact totals instead of re-deriving PPN from a rounded subtotal number", () => {
+    const boundaryItems: RabWorkItem[] = [
+      {
+        id: "edge-a",
+        description: "Item presisi",
+        volume: 1,
+        unit: "m2",
+        unitPrice: 208675407.49,
+        groupName: "Grup Presisi",
+      },
+      {
+        id: "edge-b",
+        description: "Item mikro",
+        volume: 0.000001,
+        unit: "m2",
+        unitPrice: 9999.99,
+        groupName: "Grup Presisi",
+      },
+    ];
+    const totals = calculateRabTotals(boundaryItems, {
+      ppnEnabled: true,
+      ppnRate: 11,
+    });
+    expect(totals.ppnAmount).toBe(22954294.82);
+    expect(totals.grandTotal).toBe(231629702.32);
+
+    const summary = render(
+      <RabSummary
+        items={boundaryItems}
+        total={totals.subtotal}
+        totals={totals}
+        ppnEnabled
+        ppnRate={11}
+      />,
+    );
+    let rows = within(
+      summary.container.querySelector("tfoot") as HTMLElement,
+    ).getAllByRole("row");
+    expect(rows[1]).toHaveTextContent(formatIDRMoney(totals.ppnAmount));
+    expect(rows[2]).toHaveTextContent(formatIDRMoney(totals.grandTotal));
+    summary.unmount();
+
+    const table = render(
+      <WorkItemsTable
+        items={boundaryItems}
+        total={totals.subtotal}
+        totals={totals}
+        ppnEnabled
+        ppnRate={11}
+        onChangeItem={vi.fn()}
+        onRemoveItem={vi.fn()}
+        onAddItem={vi.fn()}
+      />,
+    );
+    rows = within(
+      table.container.querySelector("tfoot") as HTMLElement,
+    ).getAllByRole("row");
+    expect(rows[1]).toHaveTextContent(formatIDRMoney(totals.ppnAmount));
+    expect(rows[2]).toHaveTextContent(formatIDRMoney(totals.grandTotal));
   });
 });
