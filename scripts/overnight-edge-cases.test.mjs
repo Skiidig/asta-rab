@@ -24,7 +24,7 @@ const rootRequire = createRequire(import.meta.url);
 const ts = rootRequire(path.join(repoRoot, "node_modules/typescript"));
 const ExcelJS = rootRequire(path.join(repoRoot, "node_modules/exceljs"));
 
-function createLoader() {
+function createLoader(mocks = {}) {
   const cache = new Map();
 
   function resolveLocal(specifier, fromDir) {
@@ -56,6 +56,7 @@ function createLoader() {
     const dir = path.dirname(resolved);
     const nodeRequire = createRequire(resolved);
     const localRequire = (specifier) => {
+      if (Object.hasOwn(mocks, specifier)) return mocks[specifier];
       const local = resolveLocal(specifier, dir);
       if (local) return load(local);
       return nodeRequire(specifier);
@@ -601,6 +602,52 @@ test("edge/excel: import classifier rejects prices/volumes outside DB numeric bo
   assert.ok(volumeProblem, "volume over numeric(18,6) must be a problem row");
   assert.match(priceProblem.reasons.join(" "), /Harga satuan.*batas/i);
   assert.match(volumeProblem.reasons.join(" "), /Volume.*batas/i);
+});
+
+test("edge/excel: createDocumentRecord clamps an over-limit import title to DB_LIMITS.documentTitle", async () => {
+  const captured = [];
+  const fakeClient = {
+    from() {
+      const builder = {
+        insert(payload) {
+          captured.push(payload);
+          return builder;
+        },
+        select() {
+          return builder;
+        },
+        single() {
+          return Promise.resolve({
+            data: {
+              id: "doc-title-test",
+              project_id: captured.at(-1).project_id,
+              title: captured.at(-1).title,
+              date: captured.at(-1).date,
+              created_at: "2026-12-19T00:00:00Z",
+              ppn_enabled: false,
+              ppn_rate: 11,
+            },
+            error: null,
+          });
+        },
+      };
+      return builder;
+    },
+  };
+  const dataLayer = createLoader({
+    "./client": { getSupabaseClient: () => fakeClient },
+  }).load("src/lib/supabase/data.ts");
+
+  const longTitle = "J".repeat(250);
+  const created = await dataLayer.createDocumentRecord({
+    projectId: "proj-1",
+    title: longTitle,
+    date: "2026-12-19",
+  });
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].title.length, 200);
+  assert.equal(captured[0].title, "J".repeat(200));
+  assert.equal(created.title, "J".repeat(200));
 });
 
 test("edge/excel: zero-volume and zero-price rows export numeric zeros without NaN", async () => {

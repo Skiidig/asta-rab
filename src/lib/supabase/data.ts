@@ -5,6 +5,7 @@ import {
   normalizePercent,
   sanitizeNumber,
 } from "@/lib/rab-calc";
+import { DB_LIMITS, clampDbText } from "@/lib/db-limits";
 import { fetchAllPages, type PageResponse } from "./paginate";
 import { normalizeProjectStatus } from "@/lib/status";
 import type {
@@ -580,7 +581,10 @@ export async function createDocumentRecord(
     .from("rab_documents")
     .insert({
       project_id: input.projectId,
-      title: input.title.trim() || "Dokumen RAB Baru",
+      title: clampDbText(
+        input.title.trim() || "Dokumen RAB Baru",
+        DB_LIMITS.documentTitle,
+      ),
       date: normalizeDate(input.date),
       ...(input.ppnEnabled !== undefined
         ? { ppn_enabled: input.ppnEnabled }
@@ -608,7 +612,10 @@ export async function updateDocumentRecord(
 
   if (patch.projectId !== undefined) columns.project_id = patch.projectId;
   if (patch.title !== undefined) {
-    columns.title = patch.title.trim() || "Dokumen RAB";
+    columns.title = clampDbText(
+      patch.title.trim() || "Dokumen RAB",
+      DB_LIMITS.documentTitle,
+    );
   }
   if (patch.date !== undefined) columns.date = normalizeDate(patch.date);
   if (patch.ppnEnabled !== undefined) {

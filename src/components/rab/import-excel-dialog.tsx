@@ -33,6 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toErrorMessage } from "@/lib/errors";
+import { DB_LIMITS } from "@/lib/db-limits";
 import { formatIDRPrecise, todayLocalISO } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
@@ -377,9 +378,12 @@ export function ImportExcelDialog({
     setStep(3);
   }
 
+  const titleTooLong = title.trim().length > DB_LIMITS.documentTitle;
+
   async function handleImport() {
     if (importing) return;
     if (!plan || !guard.canImport) return;
+    if (titleTooLong) return;
     if (truncationActive && !confirmTruncatedImport) return;
 
     setImporting(true);
@@ -539,7 +543,19 @@ export function ImportExcelDialog({
                   onChange={(event) => setTitle(event.target.value)}
                   placeholder="Contoh: RAB Renovasi Rumah"
                   disabled={parsing}
+                  maxLength={DB_LIMITS.documentTitle}
+                  aria-invalid={titleTooLong || undefined}
+                  aria-describedby={titleTooLong ? "import-title-error" : undefined}
                 />
+                {titleTooLong ? (
+                  <p
+                    id="import-title-error"
+                    role="alert"
+                    className="text-xs text-danger"
+                  >
+                    Nama dokumen maksimal {DB_LIMITS.documentTitle} karakter.
+                  </p>
+                ) : null}
               </div>
 
               {metadata?.project || metadata?.location ? (
@@ -1109,6 +1125,7 @@ export function ImportExcelDialog({
                 disabled={
                   importing ||
                   !guard.canImport ||
+                  titleTooLong ||
                   (truncationActive && !confirmTruncatedImport)
                 }
               >
