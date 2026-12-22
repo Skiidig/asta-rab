@@ -1428,3 +1428,124 @@ test("AHSP data layer: overhead included only when provided and normalized; zero
   assert.equal(fake.calls[5].payload.overhead_profit_percent, 0);
   assert.equal("overheadProfitPercent" in updatedZero, false);
 });
+
+test("DataProvider rapid inline edits: sanitizes negatives/NaN/extremes, preserves exact totals, and latest write wins", async () => {
+  const workspace = providerWorkspace({
+    documents: [
+      providerDocument("d-rapid", {
+        ppnEnabled: true,
+        ppnRate: 11,
+        subtotal: 1000,
+        ppnAmount: 110,
+        total: 1110,
+        itemCount: 1,
+      }),
+    ],
+    items: {
+      "d-rapid": [providerItem("r1", 1, 1000)],
+    },
+  });
+
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  let holdNextWrite = false;
+  const sentPatches = [];
+  const fixture = providerFixture(workspace, {
+    updateWorkItemRecord: async (itemId, patch) => {
+      sentPatches.push({ itemId, patch });
+      if (holdNextWrite) {
+        holdNextWrite = false;
+        await firstGate;
+      }
+      // Simulasikan pembulatan kolom Postgres numeric(18,6) / numeric(16,2).
+      const rounded = { ...patch };
+      if (rounded.volume !== undefined) {
+        rounded.volume = calc.quantizeRabVolume(rounded.volume);
+      }
+      if (rounded.unitPrice !== undefined) {
+        rounded.unitPrice = calc.quantizeRabUnitPrice(rounded.unitPrice);
+      }
+      return { ...providerItem("r1", 1, 1000), ...rounded };
+    },
+  });
+  await fixture.render().refresh();
+  const data = fixture.render();
+
+  // 1) Invalid / extreme values are sanitized before entering state or queue.
+  data.updateWorkItem("d-rapid", "r1", { volume: -5 });
+  let current = fixture.render();
+  assert.equal(current.getDocumentDetail("d-rapid").items[0].volume, 0);
+  assert.equal(current.getDocument("d-rapid").subtotal, 0);
+  assert.equal(current.getDocument("d-rapid").total, 0);
+
+  data.updateWorkItem("d-rapid", "r1", { volume: Number.NaN });
+  assert.equal(fixture.render().getDocumentDetail("d-rapid").items[0].volume, 0);
+
+  data.updateWorkItem("d-rapid", "r1", {
+    volume: 1e20,
+    unitPrice: Number.POSITIVE_INFINITY,
+  });
+  current = fixture.render();
+  let item = current.getDocumentDetail("d-rapid").items[0];
+  assert.equal(item.volume, calc.RAB_VOLUME_MAX);
+  assert.equal(item.unitPrice, 0);
+  assert.ok(Number.isFinite(current.getDocument("d-rapid").total));
+
+  // Reset to a clean known state before the rapid burst.
+  data.updateWorkItem("d-rapid", "r1", { volume: 1, unitPrice: 1000 });
+  await fixture.render().flushDocumentWrites("d-rapid");
+  fixture.render();
+  sentPatches.length = 0;
+  holdNextWrite = true;
+
+  // 2) Five rapid edits while the first write is still in flight: state never
+  // resets, totals stay exact on every optimistic step, and the queue sends the
+  // latest value last (no stale overwrite).
+  data.updateWorkItem("d-rapid", "r1", { volume: 10 });
+  const flushing = fixture.render().flushDocumentWrites("d-rapid");
+  await Promise.resolve();
+  for (const volume of [20, 30, 40, 50]) {
+    data.updateWorkItem("d-rapid", "r1", { volume });
+    current = fixture.render();
+    item = current.getDocumentDetail("d-rapid").items[0];
+    assert.equal(item.volume, volume);
+    const expected = calc.calculateRabTotals(
+      [{ ...item, volume }],
+      { ppnEnabled: true, ppnRate: 11 },
+    );
+    assert.equal(current.getDocument("d-rapid").subtotal, expected.subtotal);
+    assert.equal(current.getDocument("d-rapid").ppnAmount, expected.ppnAmount);
+    assert.equal(current.getDocument("d-rapid").total, expected.grandTotal);
+  }
+  assert.equal(sentPatches.length, 1, "writes are serialized per item");
+  releaseFirst();
+  await flushing;
+  fixture.render();
+
+  assert.equal(sentPatches[0].patch.volume, 10);
+  assert.equal(sentPatches[sentPatches.length - 1].patch.volume, 50);
+  assert.equal(fixture.render().getDocumentDetail("d-rapid").items[0].volume, 50);
+  assert.equal(
+    fixture.render().getDocument("d-rapid").total,
+    calc.calculateRabTotals([{ volume: 50, unitPrice: 1000 }], {
+      ppnEnabled: true,
+      ppnRate: 11,
+    }).grandTotal,
+  );
+
+  // 3) DB-rounded acknowledgement (7-decimal volume → 6 decimals) syncs once
+  // the queue settles, with totals recomputed from the rounded value.
+  data.updateWorkItem("d-rapid", "r1", { volume: 0.1234567 });
+  await fixture.render().flushDocumentWrites("d-rapid");
+  const afterRound = fixture.render();
+  assert.equal(afterRound.getDocumentDetail("d-rapid").items[0].volume, 0.123457);
+  assert.equal(
+    afterRound.getDocument("d-rapid").total,
+    calc.calculateRabTotals([{ volume: 0.123457, unitPrice: 1000 }], {
+      ppnEnabled: true,
+      ppnRate: 11,
+    }).grandTotal,
+  );
+});

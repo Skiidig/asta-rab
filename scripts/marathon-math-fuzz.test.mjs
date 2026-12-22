@@ -694,3 +694,48 @@ test("schema + migration 0010 declare the catalog→AHSP cascade trigger safely"
     assert.match(sql, /revoke all on function public\.sync_ahsp_component_prices_on_catalog_update/i);
   }
 });
+
+test("RAB numeric normalization: negative/NaN, DB decimal rounding, and safe upper bounds", () => {
+  // Volume: 6 desimal half-up, non-negatif, clamp di bawah numeric(18,6).
+  assert.equal(calc.quantizeRabVolume(0.1234564), 0.123456);
+  assert.equal(calc.quantizeRabVolume(0.1234565), 0.123457);
+  assert.equal(calc.quantizeRabVolume(2.5), 2.5);
+  assert.equal(calc.quantizeRabVolume(-0.5), 0);
+  assert.equal(calc.quantizeRabVolume(Number.NaN), 0);
+  assert.equal(calc.quantizeRabVolume(Number.POSITIVE_INFINITY), 0);
+  assert.equal(calc.quantizeRabVolume("1.375"), 1.375);
+  assert.equal(calc.quantizeRabVolume(1e20), calc.RAB_VOLUME_MAX);
+  assert.ok(calc.RAB_VOLUME_MAX < 1_000_000_000_000);
+
+  // Harga satuan: 2 desimal half-up, clamp di bawah numeric(16,2).
+  assert.equal(calc.quantizeRabUnitPrice(1.005), 1.01);
+  assert.equal(calc.quantizeRabUnitPrice(1234.564), 1234.56);
+  assert.equal(calc.quantizeRabUnitPrice(1234.565), 1234.57);
+  assert.equal(calc.quantizeRabUnitPrice(-1), 0);
+  assert.equal(calc.quantizeRabUnitPrice(Number.NaN), 0);
+  assert.equal(calc.quantizeRabUnitPrice(1e20), calc.RAB_UNIT_PRICE_MAX);
+  assert.ok(calc.RAB_UNIT_PRICE_MAX < 100_000_000_000_000);
+
+  // Percent 0..100, 2 desimal, menolak sampah/negatif/>100.
+  assert.equal(calc.normalizePercent(150), 100);
+  assert.equal(calc.normalizePercent(-10), 0);
+  assert.equal(calc.normalizePercent("12,5"), 0);
+  assert.equal(calc.normalizePercent(11.255), 11.26);
+  assert.equal(calc.normalizePercent(Number.NaN, 11), 11);
+});
+
+test("migration 0011 reconciles rab_items constraints, defaults, and project index", () => {
+  const migration = readFileSync(
+    path.join(repoRoot, "supabase/migrations/0011_rab_items_constraints_and_indexes.sql"),
+    "utf8",
+  );
+  assert.match(migration, /alter column volume set default 1/i);
+  assert.match(migration, /alter column volume set not null/i);
+  assert.match(migration, /alter column unit_price set default 0/i);
+  assert.match(migration, /alter column unit_price set not null/i);
+  assert.match(migration, /rab_items_volume_check[\s\S]*check \(volume >= 0\) not valid/i);
+  assert.match(migration, /rab_items_unit_price_check[\s\S]*check \(unit_price >= 0\) not valid/i);
+  assert.match(migration, /create index if not exists rab_documents_project_id_idx/i);
+  assert.match(migration, /where volume is null/i);
+  assert.match(migration, /where unit_price is null/i);
+});

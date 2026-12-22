@@ -1,7 +1,12 @@
 import type { Cell as ExcelCell, Worksheet } from "exceljs";
 
 import { DB_LIMITS, DB_NUMERIC_BOUNDS } from "./db-limits";
-import { RAB_UNITS, calculateItemAmount } from "./rab-calc";
+import {
+  RAB_UNITS,
+  calculateItemAmount,
+  quantizeRabUnitPrice,
+  quantizeRabVolume,
+} from "./rab-calc";
 import { effectiveHierarchyPath } from "./rab-hierarchy";
 import type { RabUnit } from "../types";
 
@@ -1327,17 +1332,31 @@ export function classifyImportMatrix(
       });
     }
 
+    // Nilai item dinormalisasi ke presisi kolom DB (volume 6 desimal, harga 2
+    // desimal) sebelum pratinjau & insert, agar total pratinjau sama dengan
+    // yang tersimpan di Postgres.
+    const normalizedVolume =
+      kind === "item" ? quantizeRabVolume(volume ?? 0) : volume;
+    const normalizedPrice =
+      kind === "item" ? quantizeRabUnitPrice(unitPrice ?? 0) : unitPrice;
+
     const classified: ClassifiedRow = {
       rowNumber,
       kind,
       code,
       description,
-      volume,
+      volume: normalizedVolume,
       unit: unitInfo.unit,
       unitRaw: unitInfo.raw,
       unitRecognized: unitInfo.recognized,
-      unitPrice,
-      amount: kind === "item" ? calculateItemAmount({ volume: volume ?? 0, unitPrice: unitPrice ?? 0 }) : null,
+      unitPrice: normalizedPrice,
+      amount:
+        kind === "item"
+          ? calculateItemAmount({
+              volume: normalizedVolume ?? 0,
+              unitPrice: normalizedPrice ?? 0,
+            })
+          : null,
       fileAmount,
       groupName: currentGroup,
       subgroupName: currentSubgroup,

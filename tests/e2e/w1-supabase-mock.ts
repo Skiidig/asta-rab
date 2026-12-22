@@ -75,6 +75,71 @@ function asNumber(value: unknown): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+/** Skala 12 desimal, selaras dengan rab-calc.ts untuk jumlah exact mock view. */
+const MOCK_BIG_ZERO = BigInt(0);
+const MOCK_BIG_ONE = BigInt(1);
+const MOCK_BIG_TWO = BigInt(2);
+const MOCK_BIG_TEN = BigInt(10);
+const MOCK_AMOUNT_SCALE_DIGITS = 12;
+const MOCK_SCALE_FACTOR = MOCK_BIG_TEN ** BigInt(MOCK_AMOUNT_SCALE_DIGITS);
+const MOCK_PPN_DENOMINATOR = BigInt(100) * MOCK_SCALE_FACTOR;
+const MOCK_CENTS_TO_SCALE = BigInt(10) ** BigInt(MOCK_AMOUNT_SCALE_DIGITS - 2);
+
+function toScaledTicks(value: number, decimals: number): bigint {
+  if (!Number.isFinite(value) || value <= 0) return MOCK_BIG_ZERO;
+  const factor = MOCK_BIG_TEN ** BigInt(decimals);
+  const text = String(value);
+  const [mantissa, exponentText] = text.split(/[eE]/);
+  const exponent = exponentText === undefined ? 0 : Number(exponentText);
+  const [integerPart, fractionPart = ""] = mantissa.split(".");
+  const digits = BigInt(`${integerPart}${fractionPart}`.replace(/^0+(?=\d)/, "") || "0");
+  const scaled = digits * factor;
+  const shift = exponent - fractionPart.length;
+  if (shift >= 0) return scaled * MOCK_BIG_TEN ** BigInt(shift);
+  const divisor = MOCK_BIG_TEN ** BigInt(-shift);
+  const remainder = scaled % divisor;
+  const quotient = scaled / divisor;
+  return remainder * MOCK_BIG_TWO >= divisor ? quotient + MOCK_BIG_ONE : quotient;
+}
+
+/** Ticks skala 12 untuk volume × harga (selaras dengan numeric(18,6)/(16,2)). */
+function lineTicks(volume: number, unitPrice: number): bigint {
+  const volumeScaled = toScaledTicks(volume, 12);
+  const priceScaled = toScaledTicks(unitPrice, 12);
+  const product = volumeScaled * priceScaled;
+  const remainder = product % MOCK_SCALE_FACTOR;
+  const quotient = product / MOCK_SCALE_FACTOR;
+  return remainder * MOCK_BIG_TWO >= MOCK_SCALE_FACTOR ? quotient + MOCK_BIG_ONE : quotient;
+}
+
+function ticksToNumber(ticks: bigint): number {
+  if (ticks <= MOCK_BIG_ZERO) return 0;
+  const digits = ticks.toString().padStart(13, "0");
+  const integerPart = digits.slice(0, digits.length - 12);
+  const fraction = digits.slice(-12).replace(/0+$/, "");
+  return Number(`${integerPart}${fraction ? `.${fraction}` : ""}`);
+}
+
+/** Simulasikan pembulatan kolom numeric Postgres saat INSERT/PATCH. */
+function quantizeColumnValue(column: string, value: unknown): unknown {
+  if (typeof value !== "number" || !Number.isFinite(value)) return value;
+  if (column === "volume" || column === "coefficient") {
+    return Number(toScaledTicks(value, 6).toString()) / 1e6;
+  }
+  if (column === "unit_price") {
+    return Number(toScaledTicks(value, 2).toString()) / 100;
+  }
+  return value;
+}
+
+function quantizePayloadRow(row: Row): Row {
+  const next: Row = { ...row };
+  for (const column of ["volume", "coefficient", "unit_price"]) {
+    if (column in next) next[column] = quantizeColumnValue(column, next[column]);
+  }
+  return next;
+}
+
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, POST, PATCH, PUT, DELETE, OPTIONS",
@@ -312,18 +377,33 @@ export async function installSupabaseMock(
     if (table === "rab_document_summaries") {
       return tables.rab_documents.map((doc) => {
         const items = tables.rab_items.filter((item) => item.rab_id === doc.id);
-        const total = items.reduce(
-          (sum, item) => sum + asNumber(item.volume) * asNumber(item.unit_price),
-          0,
+        const subtotalTicks = items.reduce(
+          (sum, item) =>
+            sum + lineTicks(asNumber(item.volume), asNumber(item.unit_price)),
+          MOCK_BIG_ZERO,
         );
+        const ppnEnabled = doc.ppn_enabled === true;
+        const ppnRate = asNumber(doc.ppn_rate ?? 11);
+        const rateBasisPoints = BigInt(Math.round(Math.min(100, Math.max(0, ppnRate)) * 100));
+        const ppnCents =
+          ppnEnabled && subtotalTicks > MOCK_BIG_ZERO && rateBasisPoints > MOCK_BIG_ZERO
+            ? (subtotalTicks * rateBasisPoints + MOCK_PPN_DENOMINATOR / MOCK_BIG_TWO) /
+              MOCK_PPN_DENOMINATOR
+            : MOCK_BIG_ZERO;
+        const subtotal = ticksToNumber(subtotalTicks);
+        const ppnAmount = Number(ppnCents) / 100;
         return {
           id: doc.id,
           project_id: doc.project_id,
           title: doc.title,
           date: doc.date ?? null,
           created_at: doc.created_at,
+          ppn_enabled: ppnEnabled,
+          ppn_rate: ppnRate,
           item_count: items.length,
-          total,
+          subtotal,
+          ppn_amount: ppnAmount,
+          total: ppnEnabled ? ticksToNumber(subtotalTicks + ppnCents * MOCK_CENTS_TO_SCALE) : subtotal,
         };
       });
     }
@@ -481,7 +561,7 @@ export async function installSupabaseMock(
       const target = tables[table] ?? (tables[table] = []);
       const inserted: Row[] = [];
       for (const input of inputs) {
-        const row: Row = { ...input };
+        const row: Row = quantizePayloadRow(input);
         if (row.id === undefined || row.id === null || row.id === "") {
           row.id = globalThis.crypto.randomUUID();
         }
@@ -514,9 +594,10 @@ export async function installSupabaseMock(
       } catch {
         payload = {};
       }
+      const quantizedPayload = quantizePayloadRow(payload);
       const matched = applyFilters(tableRows(table), params);
       for (const row of matched) {
-        Object.assign(row, payload);
+        Object.assign(row, quantizedPayload);
       }
       await respondRows(
         route,
@@ -561,6 +642,13 @@ export async function installSupabaseMock(
         tables.ahsp_components = tables.ahsp_components.filter(
           (component) => !deletedIds.has(component.analysis_id as string),
         );
+      } else if (table === "price_catalog" && deletedIds.size > 0) {
+        // ON DELETE SET NULL untuk ahsp_components.catalog_item_id.
+        for (const component of tables.ahsp_components) {
+          if (deletedIds.has(component.catalog_item_id as string)) {
+            component.catalog_item_id = null;
+          }
+        }
       }
 
       await respondRows(

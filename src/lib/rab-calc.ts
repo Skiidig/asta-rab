@@ -293,6 +293,40 @@ export function sanitizeNumber(value: number) {
 }
 
 /**
+ * Batas aman angka kolom DB RAB (lihat `DB_NUMERIC_BOUNDS`): nilai di bawah
+ * batas eksklusif `numeric(18,6)` / `numeric(16,2)` sehingga dapat disimpan
+ * tanpa overflow.
+ */
+export const RAB_VOLUME_MAX = 999_999_999_999.999;
+export const RAB_UNIT_PRICE_MAX = 99_999_999_999_999.9;
+
+function quantizeNonNegative(
+  value: unknown,
+  decimals: number,
+  max: number,
+): number {
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  const clamped = Math.min(parsed, max);
+  const scaled = decimalToScaledInteger(clamped, decimals);
+  return Number(scaledIntegerToDecimal(scaled, decimals));
+}
+
+/**
+ * Normalisasi volume RAB ke `numeric(18,6)`: non-negatif, half-up 6 desimal,
+ * dibatasi ke batas atas aman. Menjaga state optimistis identik dengan nilai
+ * yang benar-benar disimpan Postgres (tanpa pembulatan diam-diam di server).
+ */
+export function quantizeRabVolume(value: unknown): number {
+  return quantizeNonNegative(value, 6, RAB_VOLUME_MAX);
+}
+
+/** Normalisasi harga satuan RAB ke `numeric(16,2)` (non-negatif, half-up). */
+export function quantizeRabUnitPrice(value: unknown): number {
+  return quantizeNonNegative(value, 2, RAB_UNIT_PRICE_MAX);
+}
+
+/**
  * Parse a user-entered numeric string.
  *
  * Accepts Indonesian-style formatting (`1.500`, `2,5`) as well as plain

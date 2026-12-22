@@ -62,8 +62,8 @@ npm install
 ### Database
 
 In the Supabase SQL Editor:
-- **Fresh project:** Run [`supabase/schema.sql`](supabase/schema.sql) (already includes migrations `0002` through `0010`).
-- **Existing project:** Run migrations `0002` through `0010` in `supabase/migrations/` in order.
+- **Fresh project:** Run [`supabase/schema.sql`](supabase/schema.sql) (already includes migrations `0002` through `0011`).
+- **Existing project:** Run migrations `0002` through `0011` in `supabase/migrations/` in order.
 
 ### Environment
 

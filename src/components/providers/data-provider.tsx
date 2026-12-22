@@ -19,6 +19,9 @@ import {
   calculateRabTotalsFromSubtotal,
   itemAmountScaled,
   normalizePercent,
+  RAB_UNIT_PRICE_MAX,
+  RAB_VOLUME_MAX,
+  sanitizeNumber,
 } from "@/lib/rab-calc";
 import {
   planCreateGroupWithItem,
@@ -1653,19 +1656,37 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       itemId: string,
       patch: Partial<RabWorkItem>,
     ) => {
+      // Sanitasi & batas aman DB sebelum masuk state optimistis maupun antrean
+      // simpan: negatif/NaN menjadi 0 dan nilai di atas batas numeric dijepit.
+      // Pembulatan desimal (volume 6, harga 2) terjadi di Postgres lalu
+      // disinkronkan kembali lewat `onItemUpdated` tanpa menimpa edit baru.
+      const normalizedPatch: Partial<RabWorkItem> = { ...patch };
+      if (normalizedPatch.volume !== undefined) {
+        normalizedPatch.volume = Math.min(
+          sanitizeNumber(normalizedPatch.volume),
+          RAB_VOLUME_MAX,
+        );
+      }
+      if (normalizedPatch.unitPrice !== undefined) {
+        normalizedPatch.unitPrice = Math.min(
+          sanitizeNumber(normalizedPatch.unitPrice),
+          RAB_UNIT_PRICE_MAX,
+        );
+      }
+
       const currentState = workspaceRef.current;
       const nextState = applySingleItemUpdate(
         currentState,
         documentId,
         itemId,
-        (current) => ({ ...current, ...patch }),
+        (current) => ({ ...current, ...normalizedPatch }),
       );
       if (nextState !== currentState) {
         workspaceRef.current = nextState;
         setWorkspace(nextState);
       }
 
-      getQueue().updateItem(documentId, itemId, patch);
+      getQueue().updateItem(documentId, itemId, normalizedPatch);
     },
     [getQueue],
   );
