@@ -19,9 +19,9 @@ import {
   calculateRabTotalsFromSubtotal,
   itemAmountScaled,
   normalizePercent,
-  RAB_UNIT_PRICE_MAX,
-  RAB_VOLUME_MAX,
-  sanitizeNumber,
+  quantizeRabUnitPrice,
+  quantizeRabVolume,
+  sumAmounts,
 } from "@/lib/rab-calc";
 import {
   planCreateGroupWithItem,
@@ -299,19 +299,21 @@ function applySingleItemUpdate(
   );
   if (projectIndex !== -1) {
     const projectId = previousDoc.projectId;
-    const projectTotal = nextDocuments.reduce(
-      (sum, entry) =>
-        entry.projectId === projectId && Number.isFinite(entry.total)
-          ? sum + entry.total
-          : sum,
-      0,
+    const projectTotal = clampNonNegativeTotal(
+      sumAmounts(
+        nextDocuments
+          .filter(
+            (entry) => entry.projectId === projectId && Number.isFinite(entry.total),
+          )
+          .map((entry) => entry.total),
+      ),
     );
     const previousProject = state.projects[projectIndex];
     if (previousProject.totalRab !== projectTotal) {
       nextProjects = state.projects.slice();
       nextProjects[projectIndex] = {
         ...previousProject,
-        totalRab: clampNonNegativeTotal(projectTotal),
+        totalRab: projectTotal,
       };
     }
   }
@@ -923,19 +925,22 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             );
             if (projectIndex !== -1) {
               const projectId = existing.projectId;
-              const projectTotal = nextDocuments.reduce(
-                (sum, entry) =>
-                  entry.projectId === projectId && Number.isFinite(entry.total)
-                    ? sum + entry.total
-                    : sum,
-                0,
+              const projectTotal = clampNonNegativeTotal(
+                sumAmounts(
+                  nextDocuments
+                    .filter(
+                      (entry) =>
+                        entry.projectId === projectId && Number.isFinite(entry.total),
+                    )
+                    .map((entry) => entry.total),
+                ),
               );
               const previousProject = state.projects[projectIndex];
               if (previousProject.totalRab !== projectTotal) {
                 nextProjects = state.projects.slice();
                 nextProjects[projectIndex] = {
                   ...previousProject,
-                  totalRab: clampNonNegativeTotal(projectTotal),
+                  totalRab: projectTotal,
                 };
               }
             }
@@ -1656,22 +1661,16 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       itemId: string,
       patch: Partial<RabWorkItem>,
     ) => {
-      // Sanitasi & batas aman DB sebelum masuk state optimistis maupun antrean
-      // simpan: negatif/NaN menjadi 0 dan nilai di atas batas numeric dijepit.
-      // Pembulatan desimal (volume 6, harga 2) terjadi di Postgres lalu
-      // disinkronkan kembali lewat `onItemUpdated` tanpa menimpa edit baru.
+      // Kuantisasi ke presisi kolom DB (volume 6 desimal, harga 2 desimal)
+      // sebelum masuk state optimistis maupun antrean simpan: nominal baris,
+      // total dokumen, dan pratinjau ekspor identik dengan nilai yang benar-
+      // benar disimpan Postgres sejak ketikan pertama (tanpa menunggu ack).
       const normalizedPatch: Partial<RabWorkItem> = { ...patch };
       if (normalizedPatch.volume !== undefined) {
-        normalizedPatch.volume = Math.min(
-          sanitizeNumber(normalizedPatch.volume),
-          RAB_VOLUME_MAX,
-        );
+        normalizedPatch.volume = quantizeRabVolume(normalizedPatch.volume);
       }
       if (normalizedPatch.unitPrice !== undefined) {
-        normalizedPatch.unitPrice = Math.min(
-          sanitizeNumber(normalizedPatch.unitPrice),
-          RAB_UNIT_PRICE_MAX,
-        );
+        normalizedPatch.unitPrice = quantizeRabUnitPrice(normalizedPatch.unitPrice);
       }
 
       const currentState = workspaceRef.current;

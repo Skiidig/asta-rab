@@ -976,7 +976,10 @@ test("pdf enabled: buildRabPdfData rows, totals, labels, and body row rendering"
 
   const chunks = rabPdf.paginatePdfRows(measurer, data.rows, 700);
   assert.deepEqual(
-    chunks.flat().map((row) => `${row.kind}:${row.text}`),
+    chunks
+      .flat()
+      .filter((row) => !row.continuation)
+      .map((row) => `${row.kind}:${row.text}`),
     data.rows.map((row) => `${row.kind}:${row.text}`),
   );
   const summaryChunk = chunks.find((chunk) =>

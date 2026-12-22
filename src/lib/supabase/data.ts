@@ -1,9 +1,11 @@
 import {
   DEFAULT_PPN_RATE,
   calculateRabTotals,
-  calculateRabTotalsFromSubtotal,
   normalizePercent,
+  quantizeRabUnitPrice,
+  quantizeRabVolume,
   sanitizeNumber,
+  sumAmounts,
 } from "@/lib/rab-calc";
 import { DB_LIMITS, clampDbText } from "@/lib/db-limits";
 import { fetchAllPages, type PageResponse } from "./paginate";
@@ -97,7 +99,7 @@ function documentNumber(createdAt: string, id: string) {
   const year = Number.isFinite(parsed.getTime())
     ? parsed.getFullYear()
     : new Date().getFullYear();
-  return `RAB-${year}-${id.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+  return `RAB-${year}-${id.replace(/-/g, "").slice(0, 8).toUpperCase()}`;
 }
 
 export function mapProjectRow(row: ProjectRow): Project {
@@ -270,24 +272,23 @@ export function recomputeWorkspace(workspace: WorkspaceData): WorkspaceData {
   );
 
   const documentCount = new Map<string, number>();
-  const totalRab = new Map<string, number>();
+  const documentTotals = new Map<string, number[]>();
 
   for (const document of documents) {
     documentCount.set(
       document.projectId,
       (documentCount.get(document.projectId) ?? 0) + 1,
     );
-    totalRab.set(
-      document.projectId,
-      (totalRab.get(document.projectId) ?? 0) + document.total,
-    );
+    const list = documentTotals.get(document.projectId) ?? [];
+    list.push(document.total);
+    documentTotals.set(document.projectId, list);
   }
 
   return {
     projects: workspace.projects.map((project) => ({
       ...project,
       documentCount: documentCount.get(project.id) ?? 0,
-      totalRab: totalRab.get(project.id) ?? 0,
+      totalRab: sumAmounts(documentTotals.get(project.id) ?? []),
     })),
     documents,
     items,
@@ -401,22 +402,27 @@ async function fetchDocumentSummaries(): Promise<RabDocument[]> {
   ]);
 
   const counts = new Map<string, number>();
-  const totals = new Map<string, number>();
+  const itemsByDocument = new Map<string, { volume: number; unitPrice: number }[]>();
   for (const row of itemTotalRows) {
     counts.set(row.rab_id, (counts.get(row.rab_id) ?? 0) + 1);
-    const amount =
-      asNonNegativeNumber(row.volume) * asNonNegativeNumber(row.unit_price);
-    totals.set(row.rab_id, (totals.get(row.rab_id) ?? 0) + amount);
+    const list = itemsByDocument.get(row.rab_id) ?? [];
+    list.push({
+      volume: asNonNegativeNumber(row.volume),
+      unitPrice: asNonNegativeNumber(row.unit_price),
+    });
+    itemsByDocument.set(row.rab_id, list);
   }
 
   return documentRows.map((row) => {
     const base = mapDocumentRow(row);
-    const subtotal = totals.get(row.id) ?? 0;
     const ppnEnabled = row.ppn_enabled === true;
-    const totalsForDocument = calculateRabTotalsFromSubtotal(subtotal, {
-      ppnEnabled,
-      ppnRate: base.ppnRate ?? DEFAULT_PPN_RATE,
-    });
+    const totalsForDocument = calculateRabTotals(
+      itemsByDocument.get(row.id) ?? [],
+      {
+        ppnEnabled,
+        ppnRate: base.ppnRate ?? DEFAULT_PPN_RATE,
+      },
+    );
     const summary: RabDocument = {
       ...base,
       itemCount: counts.get(row.id) ?? 0,
@@ -687,9 +693,9 @@ export async function createWorkItemRecord(
       ...(preset.id ? { id: preset.id } : {}),
       rab_id: rabId,
       description: preset.description ?? "",
-      volume: sanitizeNumber(preset.volume ?? 1),
+      volume: quantizeRabVolume(preset.volume ?? 1),
       unit: preset.unit ?? "m2",
-      unit_price: sanitizeNumber(preset.unitPrice ?? 0),
+      unit_price: quantizeRabUnitPrice(preset.unitPrice ?? 0),
       group_name: preset.groupName?.trim() || null,
       subgroup_name: preset.subgroupName?.trim() || null,
       item_group_name: preset.itemGroupName?.trim() || null,
@@ -776,10 +782,10 @@ export async function updateWorkItemRecord(
   const columns: Record<string, unknown> = {};
 
   if (patch.description !== undefined) columns.description = patch.description;
-  if (patch.volume !== undefined) columns.volume = sanitizeNumber(patch.volume);
+  if (patch.volume !== undefined) columns.volume = quantizeRabVolume(patch.volume);
   if (patch.unit !== undefined) columns.unit = patch.unit;
   if (patch.unitPrice !== undefined) {
-    columns.unit_price = sanitizeNumber(patch.unitPrice);
+    columns.unit_price = quantizeRabUnitPrice(patch.unitPrice);
   }
   if (patch.groupName !== undefined) {
     columns.group_name = patch.groupName?.trim() || null;
@@ -898,9 +904,9 @@ export async function insertWorkItemsRecord(
   const rows = items.map((item, index) => ({
     rab_id: rabId,
     description: item.description,
-    volume: sanitizeNumber(item.volume),
+    volume: quantizeRabVolume(item.volume),
     unit: item.unit,
-    unit_price: sanitizeNumber(item.unitPrice),
+    unit_price: quantizeRabUnitPrice(item.unitPrice),
     created_at: new Date(baseTime + index).toISOString(),
     group_name: item.groupName?.trim() || null,
     subgroup_name: item.subgroupName?.trim() || null,

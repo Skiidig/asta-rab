@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Calculator, Pencil, Plus, SearchX, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -203,71 +204,126 @@ export function AhspView() {
             </div>
           ) : (
             <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-card">
-              <Table>
-                <TableHeader className="bg-background/60">
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead>Pekerjaan</TableHead>
-                    <TableHead>Kategori</TableHead>
-                    <TableHead>Satuan</TableHead>
-                    <TableHead className="text-right">Harga Satuan</TableHead>
-                    <TableHead className="w-32 text-right">
-                      <span className="sr-only">Aksi</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filtered.map((analysis) => (
-                    <TableRow key={analysis.id}>
-                      <TableCell className="max-w-[320px]">
-                        <ButtonLink
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader className="bg-background/60">
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead>Pekerjaan</TableHead>
+                      <TableHead>Kategori</TableHead>
+                      <TableHead>Satuan</TableHead>
+                      <TableHead className="text-right">Harga Satuan</TableHead>
+                      <TableHead className="w-32 text-right">
+                        <span className="sr-only">Aksi</span>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filtered.map((analysis) => (
+                      <TableRow key={analysis.id}>
+                        <TableCell className="max-w-[420px] whitespace-normal">
+                          <ButtonLink
+                            href={`/ahsp/${analysis.id}`}
+                            variant="link"
+                            title={analysis.name}
+                            className="block h-auto max-w-full p-0 text-left font-medium break-words"
+                          >
+                            {analysis.name}
+                          </ButtonLink>
+                          <span className="mt-0.5 block text-xs break-words text-muted-foreground tabular-nums">
+                            {analysis.components.length} komponen
+                            {analysis.description ? ` · ${analysis.description}` : ""}
+                          </span>
+                        </TableCell>
+                        <TableCell>
+                          <span className="rounded-md bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground ring-1 ring-border">
+                            {analysis.category}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {analysis.unit}
+                        </TableCell>
+                        <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
+                          {formatIDRMoney(analysisTotal(analysis))}
+                        </TableCell>
+                        <TableCell className="pr-3">
+                          <div className="flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              onClick={() => openEdit(analysis)}
+                              aria-label={`Edit ${analysis.name}`}
+                            >
+                              <Pencil className="size-4" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              onClick={() => setDeleting(analysis)}
+                              aria-label={`Hapus ${analysis.name}`}
+                              className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
+                            >
+                              <Trash2 className="size-4" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              <ul className="divide-y divide-border md:hidden">
+                {filtered.map((analysis) => (
+                  <li key={analysis.id} className="p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <Link
                           href={`/ahsp/${analysis.id}`}
-                          variant="link"
-                          title={analysis.name}
-                          className="block h-auto max-w-full truncate p-0 text-left font-medium"
+                          className="font-medium break-words text-foreground hover:text-primary"
                         >
                           {analysis.name}
-                        </ButtonLink>
-                        <span className="mt-0.5 block text-xs text-muted-foreground tabular-nums">
-                          {analysis.components.length} komponen
-                          {analysis.description ? ` · ${analysis.description}` : ""}
-                        </span>
-                      </TableCell>
-                      <TableCell>
-                        <span className="rounded-md bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground ring-1 ring-border">
-                          {analysis.category}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {analysis.unit}
-                      </TableCell>
-                      <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
-                        {formatIDRMoney(analysisTotal(analysis))}
-                      </TableCell>
-                      <TableCell className="pr-3">
-                        <div className="flex items-center justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            onClick={() => openEdit(analysis)}
-                            aria-label={`Edit ${analysis.name}`}
-                          >
-                            <Pencil className="size-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            onClick={() => setDeleting(analysis)}
-                            aria-label={`Hapus ${analysis.name}`}
-                            className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
-                          >
-                            <Trash2 className="size-4" />
-                          </Button>
+                        </Link>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span className="rounded-md bg-background px-2 py-0.5 font-medium ring-1 ring-border">
+                            {analysis.category}
+                          </span>
+                          <span>per {analysis.unit}</span>
+                          <span className="tabular-nums">
+                            · {analysis.components.length} komponen
+                          </span>
                         </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                        {analysis.description ? (
+                          <p className="mt-1 text-xs break-words text-muted-foreground">
+                            {analysis.description}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => openEdit(analysis)}
+                          aria-label={`Edit ${analysis.name}`}
+                        >
+                          <Pencil className="size-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => setDeleting(analysis)}
+                          aria-label={`Hapus ${analysis.name}`}
+                          className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
+                        >
+                          <Trash2 className="size-4" />
+                        </Button>
+                      </div>
+                    </div>
+                    <p className="mt-3 border-t border-border pt-2.5 text-right text-[13px] font-semibold tabular-nums text-foreground">
+                      {formatIDRMoney(analysisTotal(analysis))}
+                    </p>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </>

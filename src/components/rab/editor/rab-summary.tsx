@@ -58,7 +58,7 @@ export function RabSummary({
   displayRows?: DisplayRow[];
   /** Subtotal pra-PPN dari `calculateRabTotal` (sumber yang sama dengan tabel). */
   total: number;
-  /** Total exact terkomputasi (8 desimal) agar PPN tidak dihitung ulang dari
+  /** Total exact terkomputasi (skala 12 desimal) agar PPN tidak dihitung ulang dari
    * subtotal `number` yang sudah dibulatkan. */
   totals?: RabTotals;
   /** true bila PPN diterapkan pada dokumen; absen berarti nonaktif. */
@@ -151,18 +151,13 @@ export function RabSummary({
         </p>
       </div>
 
-      <p className="border-b border-border bg-background/60 px-3 py-1.5 text-[11px] text-muted-foreground sm:hidden">
-        Geser tabel ke samping untuk melihat nominal dan persentase tiap
-        kelompok.
-      </p>
-
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[540px] border-collapse text-sm">
-          <caption className="sr-only">
-            {ppnActive
-              ? "Nilai anggaran tiap kelompok pekerjaan dan persentasenya terhadap subtotal (pra-PPN)"
-              : "Nilai anggaran tiap kelompok pekerjaan dan persentasenya terhadap grand total"}
-          </caption>
+      <div className="hidden md:block">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[540px] border-collapse text-sm">
+            <caption className="sr-only">
+              Nilai anggaran tiap kelompok pekerjaan dan persentasenya terhadap
+              subtotal (pra-PPN)
+            </caption>
           <thead>
             <tr className="border-b border-border text-xs text-muted-foreground">
               <th scope="col" className="px-4 py-2 text-left font-medium">
@@ -250,7 +245,11 @@ export function RabSummary({
                     {formatIDRMoney(ppnTotals.grandTotal)}
                   </td>
                   <td className="px-4 py-3 text-right text-sm font-semibold whitespace-nowrap text-foreground tabular-nums">
-                    {formatPercent(ppnTotals.grandTotal > 0 ? 100 : 0)}
+                    {formatPercent(
+                      subtotal > 0
+                        ? (ppnTotals.grandTotal / subtotal) * 100
+                        : 0,
+                    )}
                   </td>
                 </tr>
               </>
@@ -272,6 +271,70 @@ export function RabSummary({
             )}
           </tfoot>
         </table>
+        </div>
+      </div>
+
+      {/* Mobile: kartu ringkasan agar nominal, PPN, dan Grand Total selalu terlihat */}
+      <div className="md:hidden">
+        {summary.rows.length === 0 ? (
+          <p className="px-4 py-3 text-[13px] text-muted-foreground">
+            Belum ada pekerjaan pada dokumen ini.
+          </p>
+        ) : (
+          <ul className="divide-y divide-border">
+            {summary.rows.map((row) => (
+              <li key={row.key} className="px-4 py-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <span className="min-w-0 text-[13px] break-words text-foreground">
+                    {row.label}
+                  </span>
+                  <span className="shrink-0 text-right text-[13px] font-medium whitespace-nowrap tabular-nums text-foreground">
+                    {formatIDRMoney(row.amount)}
+                  </span>
+                </div>
+                <div className="mt-0.5 flex items-center justify-between gap-3 text-xs text-muted-foreground tabular-nums">
+                  <span>{row.itemCount} item</span>
+                  <span>{formatPercent(percentageOf(row.amount))}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <dl className="space-y-1.5 border-t border-border bg-primary-soft/40 px-4 py-3 text-sm">
+          {ppnActive && ppnTotals ? (
+            <>
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="font-medium text-foreground">Subtotal</dt>
+                <dd className="font-semibold whitespace-nowrap tabular-nums text-foreground">
+                  {formatIDRMoney(ppnTotals.subtotal)}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="font-medium text-foreground">
+                  PPN ({ppnRateLabel})
+                </dt>
+                <dd className="font-semibold whitespace-nowrap tabular-nums text-foreground">
+                  {formatIDRMoney(ppnTotals.ppnAmount)}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 border-t border-border pt-2">
+                <dt className="text-sm font-semibold text-foreground">
+                  Grand Total
+                </dt>
+                <dd className="text-[15px] font-semibold whitespace-nowrap tabular-nums text-primary">
+                  {formatIDRMoney(ppnTotals.grandTotal)}
+                </dd>
+              </div>
+            </>
+          ) : (
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="font-semibold text-foreground">Total</dt>
+              <dd className="text-[15px] font-semibold whitespace-nowrap tabular-nums text-primary">
+                {formatIDRMoney(subtotal)}
+              </dd>
+            </div>
+          )}
+        </dl>
       </div>
 
       {onPpnChange ? (

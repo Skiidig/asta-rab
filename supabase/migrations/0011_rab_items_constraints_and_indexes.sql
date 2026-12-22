@@ -27,6 +27,12 @@ begin
   if exists (select 1 from public.rab_items where unit_price is null) then
     raise exception '0011 dibatalkan: rab_items.unit_price masih memiliki nilai NULL.';
   end if;
+  if exists (select 1 from public.rab_items where volume < 0) then
+    raise exception '0011 dibatalkan: rab_items.volume memiliki nilai negatif.';
+  end if;
+  if exists (select 1 from public.rab_items where unit_price < 0) then
+    raise exception '0011 dibatalkan: rab_items.unit_price memiliki nilai negatif.';
+  end if;
 end;
 $$;
 
@@ -64,3 +70,8 @@ $$;
 
 create index if not exists rab_documents_project_id_idx
   on public.rab_documents (project_id);
+
+-- Data lama sudah dipastikan bersih oleh guard di atas, jadi kedua CHECK
+-- dapat langsung divalidasi (idempoten bila constraint sudah validated).
+alter table public.rab_items validate constraint rab_items_volume_check;
+alter table public.rab_items validate constraint rab_items_unit_price_check;

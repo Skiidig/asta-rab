@@ -129,6 +129,8 @@ export interface RabPdfRow {
   amount?: number;
   /** Indentasi uraian item (0 = rata kiri). */
   indent: number;
+  /** Baris heading sintetis "(lanjutan)" yang disisipkan saat pindah halaman. */
+  continuation?: boolean;
 }
 
 export interface RabPdfRecapRow {
@@ -575,7 +577,7 @@ function drawRecap(
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8.5);
   doc.setTextColor(255, 255, 255);
-  doc.text("REKAPITULASI", x + 10, y + 14.5);
+  doc.text("RINGKASAN TOTAL", x + 10, y + 14.5);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
@@ -785,13 +787,13 @@ function drawSignatureBlock(
     doc.line(centerX - 62, lineY, centerX + 62, lineY);
     doc.setLineDashPattern([], 0);
 
-    doc.setFontSize(7.5);
-    doc.setTextColor(MUTED.r, MUTED.g, MUTED.b);
     const prepared = preparedBy?.trim();
-    const caption =
-      index === 0 && prepared ? prepared : "(nama & jabatan)";
-    const lines = doc.splitTextToSize(caption, columnWidth - 24);
-    doc.text(lines, centerX, lineY + 11, { align: "center" });
+    if (index === 0 && prepared) {
+      doc.setFontSize(7.5);
+      doc.setTextColor(MUTED.r, MUTED.g, MUTED.b);
+      const lines = doc.splitTextToSize(prepared, columnWidth - 24);
+      doc.text(lines, centerX, lineY + 11, { align: "center" });
+    }
     doc.setFontSize(8.5);
     doc.setTextColor(INK.r, INK.g, INK.b);
   });
@@ -1093,10 +1095,18 @@ export function paginatePdfRows(
 
   // Blok: satu baris, satu item yang langsung diikuti subtotal beruntun,
   // atau blok ringkasan akhir (SUBTOTAL/PPN/GRAND TOTAL) yang tidak dipisah.
-  const blocks: { rows: RabPdfRow[]; height: number; kind: RabPdfRow["kind"] }[] = [];
+  const blocks: {
+    rows: RabPdfRow[];
+    height: number;
+    kind: RabPdfRow["kind"];
+    groupLabel: string | null;
+  }[] = [];
   const isSummaryKind = (kind: RabPdfRow["kind"]) =>
     kind === "subtotal_total" || kind === "ppn" || kind === "grand_total";
+  const isDetailKind = (kind: RabPdfRow["kind"]) =>
+    kind === "item" || kind === "subtotal";
 
+  let activeGroup: string | null = null;
   for (let index = 0; index < rows.length; index += 1) {
     const rowsInBlock = [rows[index]];
     let last = index;
@@ -1113,6 +1123,10 @@ export function paginatePdfRows(
       }
     }
 
+    if (rows[index].kind === "heading" && (rows[index].level ?? 0) === 0) {
+      activeGroup = rows[index].text;
+    }
+
     blocks.push({
       rows: rowsInBlock,
       height: rowsInBlock.reduce(
@@ -1120,6 +1134,7 @@ export function paginatePdfRows(
         0,
       ),
       kind: rows[index].kind,
+      groupLabel: isDetailKind(rows[index].kind) ? activeGroup : null,
     });
     index = last;
   }
@@ -1153,6 +1168,26 @@ export function paginatePdfRows(
       chunks.push(current);
       current = [];
       y = freshPageTopY;
+    }
+
+    // Bila halaman baru dimulai di tengah kelompok, sisipkan heading
+    // "(lanjutan)" agar item pertama di halaman lanjutan tetap punya konteks
+    // kelompok yang jelas.
+    if (
+      current.length === 0 &&
+      block.groupLabel &&
+      isDetailKind(block.kind) &&
+      chunks.length > 0
+    ) {
+      const continuationRow: RabPdfRow = {
+        kind: "heading",
+        level: 0,
+        text: `${block.groupLabel} (lanjutan)`,
+        indent: 0,
+        continuation: true,
+      };
+      current.push(continuationRow);
+      y += estimatePdfRowHeight(doc, continuationRow);
     }
 
     current.push(...block.rows);

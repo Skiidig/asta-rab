@@ -655,8 +655,21 @@ test("marathon-3: zero/long decimals, invalid input, rapid edits, catalog delete
   });
   await expect(grandTotalRow(page)).toContainText("Rp 300.000", { timeout: 15_000 });
 
-  /* Hapus item katalog yang dipakai AHSP: komponen tetap ada (snapshot) */
-  await page.goto("/catalog");
+  /* Hapus item katalog yang dipakai AHSP: komponen tetap ada (snapshot).
+     Semua navigasi di sini SPA (klik sidebar) agar cache memori AHSP ikut
+     teruji, bukan hanya fetch ulang setelah reload. */
+  await page.getByRole("link", { name: "AHSP", exact: true }).click();
+  await expect(page).toHaveURL(/\/ahsp$/, { timeout: 20_000 });
+  const hapusRow = page.locator("tr", { hasText: "Analisis Hapus QA" });
+  await expect(hapusRow).toContainText("Rp 10.000", { timeout: 20_000 });
+  await page.getByRole("link", { name: "Analisis Hapus QA", exact: true }).click();
+  await expect(page).toHaveURL(/\/ahsp\/[0-9a-f-]{36}$/, { timeout: 20_000 });
+  await expect(page.getByText("dari katalog", { exact: true }).first()).toBeVisible({
+    timeout: 15_000,
+  });
+
+  await page.getByRole("link", { name: "Katalog Harga", exact: true }).click();
+  await expect(page).toHaveURL(/\/catalog$/, { timeout: 20_000 });
   await expect(page.getByText("Semen Hapus QA", { exact: true }).first()).toBeVisible({
     timeout: 30_000,
   });
@@ -671,10 +684,11 @@ test("marathon-3: zero/long decimals, invalid input, rapid edits, catalog delete
     timeout: 15_000,
   });
 
-  await page.goto("/ahsp");
-  const hapusRow = page.locator("tr", { hasText: "Analisis Hapus QA" });
+  await page.getByRole("link", { name: "AHSP", exact: true }).click();
+  await expect(page).toHaveURL(/\/ahsp$/, { timeout: 20_000 });
   await expect(hapusRow).toContainText("Rp 10.000", { timeout: 20_000 });
   await page.getByRole("link", { name: "Analisis Hapus QA", exact: true }).click();
+  await expect(page).toHaveURL(/\/ahsp\/[0-9a-f-]{36}$/, { timeout: 20_000 });
   await expect(page.getByText("Batu Hapus QA", { exact: true }).first()).toBeVisible({
     timeout: 20_000,
   });
@@ -837,9 +851,7 @@ test("marathon-5: 65-row table scroll, sticky header/footer, keyboard workflow, 
   await expect(grandTotalRow(page)).toContainText("Rp 2.145.000", { timeout: 15_000 });
   await expect(editorTable(page)).toContainText("GROUP A");
 
-  const scroller = page
-    .locator("section[aria-labelledby='work-items-heading'] div.overflow-auto")
-    .first();
+  const scrollBox = editorTable(page).locator("..");
   await expect
     .poll(async () => editorTable(page).locator("tr[data-item-id]").count(), {
       timeout: 15_000,
@@ -847,7 +859,7 @@ test("marathon-5: 65-row table scroll, sticky header/footer, keyboard workflow, 
     .toBeLessThan(65);
 
   // Scroll ke bawah: header & grand total tetap menempel dalam viewport tabel.
-  await scroller.evaluate((element) => {
+  await scrollBox.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
   await expect(page.getByLabel("Uraian pekerjaan baris 65", { exact: true })).toBeVisible({
@@ -855,7 +867,8 @@ test("marathon-5: 65-row table scroll, sticky header/footer, keyboard workflow, 
   });
   const geometry = await page.evaluate(() => {
     const section = document.querySelector("section[aria-labelledby='work-items-heading']");
-    const scrollerEl = section?.querySelector("div.overflow-auto");
+    const tableEl = section?.querySelector("table");
+    const scrollerEl = tableEl?.parentElement;
     const headerCell = section?.querySelector("thead th");
     const footerCell = section?.querySelector("tfoot tr:last-child td");
     if (!scrollerEl || !headerCell || !footerCell) return null;
@@ -878,7 +891,7 @@ test("marathon-5: 65-row table scroll, sticky header/footer, keyboard workflow, 
   expect(geometry!.footerVisible).toBe(true);
 
   // Kembali ke atas; uji Enter / Tab antar sel.
-  await scroller.evaluate((element) => {
+  await scrollBox.evaluate((element) => {
     element.scrollTop = 0;
   });
   await page.getByLabel("Volume baris 1", { exact: true }).click();

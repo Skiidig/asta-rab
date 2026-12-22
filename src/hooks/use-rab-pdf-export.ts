@@ -51,8 +51,17 @@ export function useRabPdfExport() {
 
         const { downloadRabPdf, rabPdfFileName } = await import("@/lib/rab-pdf");
         const fileName = rabPdfFileName(detail);
+        // Nama penanggung jawab dari metadata profil; jangan pernah mencetak
+        // alamat email mentah atau placeholder ke dokumen resmi.
+        const fullName = (
+          user?.user_metadata as { full_name?: unknown } | undefined
+        )?.full_name;
+        const preparedBy =
+          typeof fullName === "string" && fullName.trim()
+            ? fullName.trim()
+            : undefined;
         await downloadRabPdf(detail, {
-          preparedBy: user?.email,
+          preparedBy,
           company: companyProfile,
         });
         toast.success("PDF berhasil dibuat", { description: fileName });

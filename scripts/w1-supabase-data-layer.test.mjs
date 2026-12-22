@@ -468,7 +468,7 @@ test("mapProjectRow: nullables to empty strings, unknown status coerced, derived
 test("mapDocumentRow / mapDocumentSummaryRow: number derivation, title fallback, sanitized totals", () => {
   const { mapDocumentRow, mapDocumentSummaryRow } = pureData();
   const doc = mapDocumentRow(documentRow());
-  assert.equal(doc.number, "RAB-2026-ABCDEF");
+  assert.equal(doc.number, "RAB-2026-ABCDEF12");
   assert.equal(doc.title, "Dokumen A");
   assert.equal(doc.projectName, "");
   assert.equal(doc.total, 0);

@@ -124,6 +124,49 @@ export function applyCatalogPriceCascadeToAhspCache(
   }
 }
 
+/** Lepas tautan katalog pada cache AHSP setelah item katalog dihapus (SET NULL). */
+export function detachCatalogItemFromAhspCache(catalogItemId: string): void {
+  const detach = (analysis: AhspAnalysisDetail): AhspAnalysisDetail => {
+    if (!analysis.components.some((component) => component.catalogItemId === catalogItemId)) {
+      return analysis;
+    }
+    return {
+      ...analysis,
+      components: analysis.components.map((component) =>
+        component.catalogItemId === catalogItemId
+          ? { ...component, catalogItemId: null }
+          : component,
+      ),
+    };
+  };
+
+  for (const [userId, list] of ahspListCache) {
+    let changed = false;
+    const nextList = list.map((analysis) => {
+      const next = detach(analysis);
+      if (next !== analysis) changed = true;
+      return next;
+    });
+    if (!changed) continue;
+    ahspListCache.set(userId, nextList);
+    ahspItemCache.set(userId, new Map(nextList.map((analysis) => [analysis.id, analysis])));
+    if (activeOwnerId !== userId) continue;
+    notifyListListeners(nextList);
+    for (const analysis of nextList) {
+      notifyItemListeners(analysis.id, analysis);
+    }
+  }
+
+  for (const [userId, map] of ahspItemCache) {
+    for (const [id, analysis] of map) {
+      const next = detach(analysis);
+      if (next === analysis) continue;
+      map.set(id, next);
+      if (activeOwnerId === userId) notifyItemListeners(id, next);
+    }
+  }
+}
+
 /** Bersihkan seluruh cache AHSP secara langsung (sign-out / ganti akun). */
 export function resetAhspCache(): void {
   activeOwnerId = null;

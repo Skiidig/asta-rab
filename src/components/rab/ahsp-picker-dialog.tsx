@@ -61,7 +61,7 @@ export function AhspPickerDialog({
   const { analyses, status, error, refresh } = useAhsp();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
-  const [placement, setPlacement] = useState(() => groups[0]?.id ?? "");
+  const [placement, setPlacement] = useState("");
   const [placementError, setPlacementError] = useState<string | null>(null);
   const selectedPlacement =
     groups.find((group) => group.id === placement) ?? null;
@@ -210,7 +210,7 @@ export function AhspPickerDialog({
             <>
               <p className="mb-1.5 flex items-center justify-between px-3 text-[11px] text-muted-foreground tabular-nums">
                 <span>{filtered.length} analisis tersedia</span>
-                <span>Klik untuk memilih</span>
+                <span>Pilih</span>
               </p>
               <ul className="space-y-1">
                 {filtered.map((analysis) => (

@@ -185,7 +185,9 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
   }
 
   function openManualComponent() {
-    setComponentDraft(undefined);
+    // Satuan awal mengikuti satuan hasil analisa agar tidak default "m2"
+    // untuk komponen material/upah yang satuannya berbeda.
+    setComponentDraft({ unit: analysis?.unit ?? "m2" });
     setComponentDialogOpen(true);
   }
 
@@ -327,74 +329,135 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
                   </p>
                 </div>
 
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead>Nama</TableHead>
-                      <TableHead className="w-20">Satuan</TableHead>
-                      <TableHead className="w-28 text-right">Koefisien</TableHead>
-                      <TableHead className="w-36 text-right">Harga Dasar</TableHead>
-                      <TableHead className="w-36 text-right">Jumlah Biaya</TableHead>
-                      <TableHead className="w-24 text-right">
-                        <span className="sr-only">Aksi</span>
-                      </TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {group.components.map((component) => (
-                      <TableRow key={component.id}>
-                        <TableCell className="max-w-[280px]">
-                          <span
-                            className="block truncate font-medium text-foreground"
-                            title={component.resourceName || "Tanpa nama"}
-                          >
-                            {component.resourceName || "Tanpa nama"}
-                          </span>
-                          {component.catalogItemId ? (
-                            <span className="text-[11px] text-muted-foreground">
-                              dari katalog
-                            </span>
-                          ) : null}
-                        </TableCell>
-                        <TableCell className="text-muted-foreground">
-                          {component.unit}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {coefficientFormat.format(component.coefficient)}
-                        </TableCell>
-                        <TableCell className="text-right whitespace-nowrap tabular-nums">
-                          {formatIDRMoney(component.unitPrice)}
-                        </TableCell>
-                        <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
-                          {formatIDRMoney(
-                            componentCost(component.coefficient, component.unitPrice),
-                          )}
-                        </TableCell>
-                        <TableCell className="pr-3">
-                          <div className="flex items-center justify-end gap-1">
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              onClick={() => openEditComponent(component)}
-                              aria-label={`Edit ${component.resourceName}`}
-                            >
-                              <Pencil className="size-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              onClick={() => setDeletingComponent(component)}
-                              aria-label={`Hapus ${component.resourceName}`}
-                              className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
-                            >
-                              <Trash2 className="size-4" />
-                            </Button>
-                          </div>
-                        </TableCell>
+                <div className="hidden md:block">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead>Nama</TableHead>
+                        <TableHead className="w-20">Satuan</TableHead>
+                        <TableHead className="w-28 text-right">Koefisien</TableHead>
+                        <TableHead className="w-36 text-right">Harga Dasar</TableHead>
+                        <TableHead className="w-36 text-right">Jumlah Biaya</TableHead>
+                        <TableHead className="w-24 text-right">
+                          <span className="sr-only">Aksi</span>
+                        </TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {group.components.map((component) => (
+                        <TableRow key={component.id}>
+                          <TableCell className="max-w-[360px] whitespace-normal">
+                            <span
+                              className="block font-medium break-words text-foreground"
+                              title={component.resourceName || "Tanpa nama"}
+                            >
+                              {component.resourceName || "Tanpa nama"}
+                            </span>
+                            {component.catalogItemId ? (
+                              <span className="text-[11px] text-muted-foreground">
+                                dari katalog
+                              </span>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">
+                            {component.unit}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {coefficientFormat.format(component.coefficient)}
+                          </TableCell>
+                          <TableCell className="text-right whitespace-nowrap tabular-nums">
+                            {formatIDRMoney(component.unitPrice)}
+                          </TableCell>
+                          <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
+                            {formatIDRMoney(
+                              componentCost(component.coefficient, component.unitPrice),
+                            )}
+                          </TableCell>
+                          <TableCell className="pr-3">
+                            <div className="flex items-center justify-end gap-1">
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                onClick={() => openEditComponent(component)}
+                                aria-label={`Edit ${component.resourceName}`}
+                              >
+                                <Pencil className="size-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                onClick={() => setDeletingComponent(component)}
+                                aria-label={`Hapus ${component.resourceName}`}
+                                className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
+                              >
+                                <Trash2 className="size-4" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+
+                <ul className="divide-y divide-border md:hidden">
+                  {group.components.map((component) => (
+                    <li key={component.id} className="p-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-medium break-words text-foreground">
+                            {component.resourceName || "Tanpa nama"}
+                          </p>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {component.unit}
+                            {component.catalogItemId ? " · dari katalog" : ""}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => openEditComponent(component)}
+                            aria-label={`Edit ${component.resourceName}`}
+                          >
+                            <Pencil className="size-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => setDeletingComponent(component)}
+                            aria-label={`Hapus ${component.resourceName}`}
+                            className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
+                          >
+                            <Trash2 className="size-4" />
+                          </Button>
+                        </div>
+                      </div>
+                      <dl className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <dt className="text-muted-foreground">Koefisien</dt>
+                          <dd className="font-medium tabular-nums text-foreground">
+                            {coefficientFormat.format(component.coefficient)}
+                          </dd>
+                        </div>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <dt className="text-muted-foreground">Harga dasar</dt>
+                          <dd className="font-medium whitespace-nowrap tabular-nums text-foreground">
+                            {formatIDRMoney(component.unitPrice)}
+                          </dd>
+                        </div>
+                        <div className="col-span-2 mt-1 flex items-baseline justify-between gap-2 border-t border-border pt-1.5">
+                          <dt className="text-muted-foreground">Jumlah biaya</dt>
+                          <dd className="text-[13px] font-semibold whitespace-nowrap tabular-nums text-foreground">
+                            {formatIDRMoney(
+                              componentCost(component.coefficient, component.unitPrice),
+                            )}
+                          </dd>
+                        </div>
+                      </dl>
+                    </li>
+                  ))}
+                </ul>
               </div>
             ))}
 

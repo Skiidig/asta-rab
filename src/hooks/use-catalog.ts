@@ -24,6 +24,7 @@ import { syncAhspComponentPricesForCatalogItem } from "@/lib/supabase/ahsp";
 import type { CatalogItem } from "@/types";
 import {
   applyCatalogPriceCascadeToAhspCache,
+  detachCatalogItemFromAhspCache,
   resetAhspCache,
 } from "@/hooks/use-ahsp";
 
@@ -254,6 +255,10 @@ export function useCatalog() {
         (current) => current.filter((item) => item.id !== id),
         setItems,
       );
+      // DB memakai ON DELETE SET NULL pada ahsp_components.catalog_item_id;
+      // samakan cache memori agar navigasi SPA tidak menampilkan badge basi
+      // atau mengirim UUID katalog yang sudah terhapus.
+      detachCatalogItemFromAhspCache(id);
     },
     [userId],
   );

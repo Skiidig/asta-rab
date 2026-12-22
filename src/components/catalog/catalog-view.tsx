@@ -193,73 +193,122 @@ export function CatalogView() {
             </div>
           ) : (
             <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-card">
-              <Table>
-                <TableHeader className="bg-background/60">
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead>Nama</TableHead>
-                    <TableHead>Kategori</TableHead>
-                    <TableHead>Satuan</TableHead>
-                    <TableHead className="text-right">Harga Satuan</TableHead>
-                    <TableHead className="w-24 text-right">
-                      <span className="sr-only">Aksi</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filtered.map((item) => (
-                    <TableRow key={item.id}>
-                      <TableCell className="max-w-[320px]">
-                        <span
-                          className="block truncate font-medium text-foreground"
-                          title={item.name}
-                        >
-                          {item.name}
-                        </span>
-                        {item.description ? (
-                          <span
-                            className="mt-0.5 block truncate text-xs text-muted-foreground"
-                            title={item.description}
-                          >
-                            {item.description}
-                          </span>
-                        ) : null}
-                      </TableCell>
-                      <TableCell>
-                        <span className="rounded-md bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground ring-1 ring-border">
-                          {item.category}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {item.unit}
-                      </TableCell>
-                      <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
-                        {formatIDRMoney(item.unitPrice)}
-                      </TableCell>
-                      <TableCell className="pr-3">
-                        <div className="flex items-center justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            onClick={() => openEdit(item)}
-                            aria-label={`Edit ${item.name}`}
-                          >
-                            <Pencil className="size-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            onClick={() => setDeleting(item)}
-                            aria-label={`Hapus ${item.name}`}
-                            className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
-                          >
-                            <Trash2 className="size-4" />
-                          </Button>
-                        </div>
-                      </TableCell>
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader className="bg-background/60">
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead>Nama</TableHead>
+                      <TableHead>Kategori</TableHead>
+                      <TableHead>Satuan</TableHead>
+                      <TableHead className="text-right">Harga Satuan</TableHead>
+                      <TableHead className="w-24 text-right">
+                        <span className="sr-only">Aksi</span>
+                      </TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {filtered.map((item) => (
+                      <TableRow key={item.id}>
+                        <TableCell className="max-w-[420px] whitespace-normal">
+                          <span
+                            className="block font-medium break-words text-foreground"
+                            title={item.name}
+                          >
+                            {item.name}
+                          </span>
+                          {item.description ? (
+                            <span
+                              className="mt-0.5 block text-xs break-words text-muted-foreground"
+                              title={item.description}
+                            >
+                              {item.description}
+                            </span>
+                          ) : null}
+                        </TableCell>
+                        <TableCell>
+                          <span className="rounded-md bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground ring-1 ring-border">
+                            {item.category}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {item.unit}
+                        </TableCell>
+                        <TableCell className="text-right font-medium whitespace-nowrap tabular-nums">
+                          {formatIDRMoney(item.unitPrice)}
+                        </TableCell>
+                        <TableCell className="pr-3">
+                          <div className="flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              onClick={() => openEdit(item)}
+                              aria-label={`Edit ${item.name}`}
+                            >
+                              <Pencil className="size-4" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              onClick={() => setDeleting(item)}
+                              aria-label={`Hapus ${item.name}`}
+                              className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
+                            >
+                              <Trash2 className="size-4" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              <ul className="divide-y divide-border md:hidden">
+                {filtered.map((item) => (
+                  <li key={item.id} className="p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-medium break-words text-foreground">
+                          {item.name}
+                        </p>
+                        {item.description ? (
+                          <p className="mt-0.5 text-xs break-words text-muted-foreground">
+                            {item.description}
+                          </p>
+                        ) : null}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span className="rounded-md bg-background px-2 py-0.5 font-medium ring-1 ring-border">
+                            {item.category}
+                          </span>
+                          <span>per {item.unit}</span>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => openEdit(item)}
+                          aria-label={`Edit ${item.name}`}
+                        >
+                          <Pencil className="size-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => setDeleting(item)}
+                          aria-label={`Hapus ${item.name}`}
+                          className="text-muted-foreground hover:bg-danger-soft hover:text-danger"
+                        >
+                          <Trash2 className="size-4" />
+                        </Button>
+                      </div>
+                    </div>
+                    <p className="mt-3 border-t border-border pt-2.5 text-right text-[13px] font-semibold tabular-nums text-foreground">
+                      {formatIDRMoney(item.unitPrice)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </>
@@ -286,7 +335,9 @@ export function CatalogView() {
           <>
             <span className="font-medium text-foreground">{deleting?.name}</span>{" "}
             akan dihapus dari katalog. Item yang sudah dipakai di RAB tetap utuh
-            karena harganya sudah tersalin ke dokumen.
+            karena harganya sudah tersalin ke dokumen. Komponen AHSP yang
+            tertaut tetap menyimpan harga terakhirnya dan tidak lagi mengikuti
+            katalog.
           </>
         }
         confirmLabel="Hapus item"

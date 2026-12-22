@@ -77,17 +77,26 @@ export function calculateRabTotalScaled(
   return total;
 }
 
+/** Sum arbitrary non-negative amounts with the same exact decimal scale. */
+export function amountToScaled(value: number): bigint {
+  const safe = sanitizeNumber(value);
+  return safe === 0 ? BIG_ZERO : decimalToScaledInteger(safe, RAB_AMOUNT_SCALE);
+}
+
+export function sumAmounts(values: number[]): number {
+  let total = BIG_ZERO;
+  for (const value of values) {
+    total += amountToScaled(value);
+  }
+  return scaledAmountToNumber(total);
+}
+
 /** Sum of all line-item amounts — subtotal pra-PPN dokumen RAB. */
 export function calculateRabTotal(items: Pick<RabWorkItem, "volume" | "unitPrice">[]) {
   return scaledAmountToNumber(calculateRabTotalScaled(items));
 }
 
 export const DEFAULT_PPN_RATE = 11;
-/**
- * Presisi desimal nominal RAB untuk penjumlahan exact (skala 8 desimal),
- * sesuai hasil kali kolom DB `numeric(18,6) × numeric(16,2)`.
- */
-export const RAB_DECIMAL_SCALE = 8;
 /**
  * Skala internal nominal baris & total (12 desimal). Menampung seluruh presisi
  * hasil kali DB (maks. 8 desimal) sekaligus nilai pecahan sangat kecil dari

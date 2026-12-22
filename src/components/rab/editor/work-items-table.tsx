@@ -761,9 +761,9 @@ const SubtotalRowView = memo(
  * garis ikut tergulir, jadi garisnya diganti inset shadow pada sel.
  */
 const STICKY_HEAD_CELL =
-  "sticky top-0 z-10 bg-background shadow-[inset_0_-1px_0_var(--color-border)]";
+  "sticky top-0 z-10 bg-background shadow-[inset_0_-1px_0_var(--color-border)] max-md:static";
 const STICKY_FOOT_CELL =
-  "sticky bottom-0 z-10 bg-primary-soft shadow-[inset_0_2px_0_var(--color-border)]";
+  "sticky bottom-0 z-10 bg-primary-soft shadow-[inset_0_2px_0_var(--color-border)] max-md:static";
 
 /**
  * Tabel RAB bergaya Excel: satu tabel panjang berisi heading GROUP/SUBGROUP/
@@ -798,7 +798,7 @@ export function WorkItemsTable({
   displayRows?: DisplayRow[];
   /** Subtotal pra-PPN dari item dokumen (sumber yang sama dengan tabel). */
   total: number;
-  /** Total exact terkomputasi (8 desimal) agar PPN tidak dihitung ulang dari
+  /** Total exact terkomputasi (skala 12 desimal) agar PPN tidak dihitung ulang dari
    * subtotal `number` yang sudah dibulatkan. */
   totals?: RabTotals;
   /** true bila PPN diterapkan pada footer; absen berarti nonaktif. */
@@ -1854,9 +1854,11 @@ export function WorkItemsTable({
         Jumlah Harga.
       </p>
 
-      <div ref={tableRef} className="relative max-h-[70dvh] overflow-auto">
+      {/* Mobile: tinggi mengikuti halaman (tanpa scroll vertikal bersarang);
+          desktop dibatasi 70dvh agar header/footer sticky bekerja. */}
+      <div ref={tableRef} className="relative overflow-auto md:max-h-[70dvh]">
         <table
-          className="w-full min-w-[880px] border-collapse text-sm"
+          className="w-full min-w-[960px] border-collapse text-sm"
           aria-colcount={7}
           aria-rowcount={rows.length + 1}
         >
@@ -1943,7 +1945,7 @@ export function WorkItemsTable({
               rows.map((row, index) => renderDisplayRow(row, index))
             )}
           </tbody>
-          <tfoot>
+          <tfoot className="max-md:hidden">
             {showPpn && ppnTotals ? (
               <>
                 <tr className="border-t border-border bg-primary-soft/40">

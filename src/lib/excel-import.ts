@@ -3,9 +3,12 @@ import type { Cell as ExcelCell, Worksheet } from "exceljs";
 import { DB_LIMITS, DB_NUMERIC_BOUNDS } from "./db-limits";
 import {
   RAB_UNITS,
+  amountToScaled,
   calculateItemAmount,
+  itemAmountScaled,
   quantizeRabUnitPrice,
   quantizeRabVolume,
+  scaledAmountToNumber,
 } from "./rab-calc";
 import { effectiveHierarchyPath } from "./rab-hierarchy";
 import type { RabUnit } from "../types";
@@ -1039,10 +1042,11 @@ export function classifyImportMatrix(
    * normal (Villa memiliki "TOTAL JUMLAH BANGUNAN" di tengah dokumen).
    */
   let recapFrom: number | null = null;
-  let sectionSum = 0;
-  let documentSum = 0;
+  const BIG_ZERO = BigInt(0);
+  let sectionSumScaled = BIG_ZERO;
+  let documentSumScaled = BIG_ZERO;
   /** Item sejak baris subtotal/total terakhir (untuk subtotal lokal). */
-  let sinceSubtotal = 0;
+  let sinceSubtotalScaled = BIG_ZERO;
   let truncated = false;
   let preservedSubheadings = 0;
   let skippedSubheadings = 0;
@@ -1374,8 +1378,8 @@ export function classifyImportMatrix(
       currentSubgroup = null;
       currentSubgroupCode = null;
       currentItemGroup = null;
-      sectionSum = 0;
-      sinceSubtotal = 0;
+      sectionSumScaled = BIG_ZERO;
+      sinceSubtotalScaled = BIG_ZERO;
     } else if (kind === "subgroup") {
       const own = labelOf(code, description);
       classified.groupName = currentGroup;
@@ -1421,10 +1425,13 @@ export function classifyImportMatrix(
         }
       }
 
-      const amount = classified.amount ?? 0;
-      sectionSum += amount;
-      documentSum += amount;
-      sinceSubtotal += amount;
+      const amountScaled = itemAmountScaled({
+        volume: normalizedVolume ?? 0,
+        unitPrice: normalizedPrice ?? 0,
+      });
+      sectionSumScaled += amountScaled;
+      documentSumScaled += amountScaled;
+      sinceSubtotalScaled += amountScaled;
     } else if (kind === "subtotal" || kind === "total") {
       const subtotalResult = inspectSubtotalValue(
         row,
@@ -1441,10 +1448,13 @@ export function classifyImportMatrix(
       //  - total dokumen   → seluruh item biaya sejauh ini.
       let scope: SubtotalCheck["scope"];
       let computedValue: number;
+      const sectionSum = scaledAmountToNumber(sectionSumScaled);
+      const documentSum = scaledAmountToNumber(documentSumScaled);
+      const sinceSubtotal = scaledAmountToNumber(sinceSubtotalScaled);
 
       if (kind === "total") {
         if (fileValue === null) {
-          const isFinalTotal = recapFrom !== null || sectionSum === 0;
+          const isFinalTotal = recapFrom !== null || sectionSumScaled === BIG_ZERO;
           scope = isFinalTotal ? "document" : "section";
           computedValue = isFinalTotal ? documentSum : sectionSum;
         } else {
@@ -1469,7 +1479,7 @@ export function classifyImportMatrix(
         scope,
       });
 
-      sinceSubtotal = 0;
+      sinceSubtotalScaled = BIG_ZERO;
     }
 
     if (
@@ -1563,7 +1573,16 @@ export function classifyImportMatrix(
     rows,
     items,
     counts,
-    total: items.reduce((sum, row) => sum + (row.amount ?? 0), 0),
+    total: scaledAmountToNumber(
+      items.reduce(
+        (sum, row) =>
+          sum +
+          (typeof row.volume === "number" && typeof row.unitPrice === "number"
+            ? itemAmountScaled({ volume: row.volume, unitPrice: row.unitPrice })
+            : amountToScaled(row.amount ?? 0)),
+        BigInt(0),
+      ),
+    ),
     ambiguous: rows.filter((row) => row.ambiguous),
     ambiguousNumberCount:
       problems.filter((problem) => problem.hasAmbiguousNumber).length +
@@ -1632,7 +1651,7 @@ export function buildStructureTree(items: ClassifiedRow[]): StructureNode[] {
     level: 1 | 2 | 3;
     children: Node[];
     itemCount: number;
-    subtotal: number;
+    subtotalScaled: bigint;
   }
 
   const makeNode = (label: string, level: 1 | 2 | 3): Node => ({
@@ -1640,7 +1659,7 @@ export function buildStructureTree(items: ClassifiedRow[]): StructureNode[] {
     level,
     children: [],
     itemCount: 0,
-    subtotal: 0,
+    subtotalScaled: BigInt(0),
   });
 
   const roots: Node[] = [];
@@ -1691,10 +1710,14 @@ export function buildStructureTree(items: ClassifiedRow[]): StructureNode[] {
       itemGroup = null;
     }
 
+    const itemScaled =
+      typeof item.volume === "number" && typeof item.unitPrice === "number"
+        ? itemAmountScaled({ volume: item.volume, unitPrice: item.unitPrice })
+        : amountToScaled(item.amount ?? 0);
     for (const node of [group, subgroup, itemGroup]) {
       if (!node) continue;
       node.itemCount += 1;
-      node.subtotal += item.amount ?? 0;
+      node.subtotalScaled += itemScaled;
     }
   }
 
@@ -1705,7 +1728,7 @@ export function buildStructureTree(items: ClassifiedRow[]): StructureNode[] {
         level: node.level,
         label: node.label,
         itemCount: node.itemCount,
-        subtotal: node.subtotal,
+        subtotal: scaledAmountToNumber(node.subtotalScaled),
       });
       walk(node.children);
     }

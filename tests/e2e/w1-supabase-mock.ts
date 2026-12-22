@@ -599,6 +599,21 @@ export async function installSupabaseMock(
       for (const row of matched) {
         Object.assign(row, quantizedPayload);
       }
+      // Tiru trigger 0010: perubahan harga katalog meng-cascade ke komponen
+      // AHSP yang tertaut ke item katalog tersebut.
+      if (table === "price_catalog" && quantizedPayload.unit_price !== undefined) {
+        const changedIds = new Set(
+          matched.map((row) => row.id).filter((id): id is string => typeof id === "string"),
+        );
+        for (const component of tableRows("ahsp_components")) {
+          if (
+            typeof component.catalog_item_id === "string" &&
+            changedIds.has(component.catalog_item_id)
+          ) {
+            component.unit_price = quantizedPayload.unit_price;
+          }
+        }
+      }
       await respondRows(
         route,
         matched.map((row) => ({ ...row })),

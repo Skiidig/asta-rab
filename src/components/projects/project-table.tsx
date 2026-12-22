@@ -116,11 +116,11 @@ export function ProjectTable({
         <TableBody>
           {projects.map((project) => (
             <TableRow key={project.id}>
-              <TableCell className="max-w-[260px]">
+              <TableCell className="min-w-[180px] max-w-[320px] whitespace-normal">
                 <Link
                   href={`/projects/${project.id}`}
                   title={project.name}
-                  className="group block truncate font-medium text-foreground hover:text-primary"
+                  className="group block font-medium break-words text-foreground hover:text-primary"
                 >
                   {project.name}
                 </Link>
@@ -129,13 +129,13 @@ export function ProjectTable({
                 </span>
               </TableCell>
               <TableCell
-                className="max-w-[180px] truncate text-muted-foreground"
+                className="max-w-[200px] whitespace-normal break-words text-muted-foreground"
                 title={project.client || undefined}
               >
                 {project.client || "—"}
               </TableCell>
               <TableCell
-                className="max-w-[200px] truncate text-muted-foreground"
+                className="max-w-[200px] whitespace-normal break-words text-muted-foreground"
                 title={project.location || undefined}
               >
                 {project.location || "—"}

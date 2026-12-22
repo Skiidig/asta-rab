@@ -132,9 +132,12 @@ export function DocumentHeader({
               </button>
             )}
 
-            <p className="mt-1 text-[13px] text-muted-foreground">
-              {document.projectName}
-            </p>
+            {document.projectName &&
+            !title.toLowerCase().includes(document.projectName.toLowerCase()) ? (
+              <p className="mt-1 text-[13px] text-muted-foreground">
+                {document.projectName}
+              </p>
+            ) : null}
             <SaveStatusIndicator documentId={document.id} />
           </div>
 

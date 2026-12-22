@@ -1001,17 +1001,21 @@ test("updateWorkItem syncs DB-rounded values once acknowledged without clobberin
   const data = render();
 
   data.updateWorkItem(documentId, itemId, { volume: 0.1234567 });
+  // Nilai langsung dikuantisasi ke presisi numeric(18,6) DB sejak optimistic
+  // update, jadi nominal sementara tidak pernah berbeda dari hasil Postgres.
+  assert.equal(render().getDocumentDetail(documentId).items[0].volume, 0.123457);
   const flushing = data.flushDocumentWrites(documentId);
   await settledTurn();
   assert.equal(call, 1);
 
   // Newer edit arrives while the first write is still in flight.
   data.updateWorkItem(documentId, itemId, { volume: 2.3456789 });
+  assert.equal(render().getDocumentDetail(documentId).items[0].volume, 2.345679);
   first.resolve({ ...item, volume: 0.123457 });
   await settledTurn();
 
   // Stale DB result must NOT overwrite the newer local edit.
-  assert.equal(render().getDocumentDetail(documentId).items[0].volume, 2.3456789);
+  assert.equal(render().getDocumentDetail(documentId).items[0].volume, 2.345679);
   assert.equal(call, 2);
 
   // Final acknowledged DB-rounded row syncs cleanly into client state.

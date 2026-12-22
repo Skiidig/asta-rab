@@ -252,8 +252,13 @@ function percentStrings(strings) {
 
 /** Generic pagination invariants: order preserved, no orphan heading/subtotal. */
 function assertPaginationInvariants(rows, chunks) {
+  // Heading "(lanjutan)" sintetis boleh disisipkan di awal chunk lanjutan;
+  // baris asli tetap harus muncul lengkap dan berurutan.
   assert.deepEqual(
-    chunks.flat().map((row) => `${row.kind}:${row.text}`),
+    chunks
+      .flat()
+      .filter((row) => !row.continuation)
+      .map((row) => `${row.kind}:${row.text}`),
     rows.map((row) => `${row.kind}:${row.text}`),
     "flattened chunks must preserve the original row order",
   );
@@ -597,6 +602,33 @@ test("paginatePdfRows: extreme firstStartY near the page bottom never orphans a 
   const loneGrand = [{ kind: "grand_total", text: "GRAND TOTAL", amount: 0, indent: 0 }];
   assert.deepEqual(rabPdf.paginatePdfRows(doc, loneGrand, 780), [[], loneGrand]);
   assert.deepEqual(rabPdf.paginatePdfRows(doc, [], 100), [[]]);
+});
+
+test("paginatePdfRows: mid-group page break inserts a '(lanjutan)' group heading", () => {
+  const doc = fakeDoc();
+  const rows = [
+    { kind: "heading", level: 0, text: "IV. PEKERJAAN FINISHING", indent: 0 },
+  ];
+  for (let index = 1; index <= 16; index += 1) {
+    rows.push({
+      kind: "item",
+      index,
+      text: `Item ${index} `.repeat(18),
+      volume: 1,
+      unit: "m2",
+      unitPrice: 1000,
+      amount: 1000,
+      indent: 0,
+    });
+  }
+  rows.push({ kind: "subtotal", level: 0, text: "Total IV", amount: 16000, indent: 0 });
+
+  const chunks = rabPdf.paginatePdfRows(doc, rows, 76);
+  assert.ok(chunks.length >= 2, "long group must paginate");
+  const continuationChunks = chunks.filter((chunk) => chunk[0]?.continuation);
+  assert.ok(continuationChunks.length >= 1, "continuation chunk must start with heading lanjutan");
+  assert.match(continuationChunks[0][0].text, /IV\. PEKERJAAN FINISHING \(lanjutan\)/);
+  assertPaginationInvariants(rows, chunks);
 });
 
 /* -------------------------------------------------------------------------- */
@@ -1128,7 +1160,7 @@ test("company profile: full identity renders name/contact/footer; empty and whit
   assert.ok(whitespaceStrings.includes("021-999"));
 });
 
-test("preparedBy: provided name signs the first column; omitted or whitespace falls back to the placeholder", async () => {
+test("preparedBy: provided name signs the first column; omitted or whitespace leaves signature lines blank", async () => {
   const placeholder = "(nama & jabatan)";
 
   const provided = await rabPdf.buildRabPdf(detail([item("a")]), {
@@ -1137,18 +1169,22 @@ test("preparedBy: provided name signs the first column; omitted or whitespace fa
   });
   const providedStrings = pdfAllStrings(provided);
   assert.equal(providedStrings.filter((value) => value === "Budi Santoso").length, 1);
-  assert.equal(providedStrings.filter((value) => value === placeholder).length, 2);
+  assert.equal(providedStrings.filter((value) => value === placeholder).length, 0);
 
   for (const preparedBy of [undefined, "   "]) {
     const doc = await rabPdf.buildRabPdf(detail([item("a")]), {
       compress: false,
       ...(preparedBy === undefined ? {} : { preparedBy }),
     });
+    const strings = pdfAllStrings(doc);
     assert.equal(
-      pdfAllStrings(doc).filter((value) => value === placeholder).length,
-      3,
-      `preparedBy=${JSON.stringify(preparedBy)} must show three placeholders`,
+      strings.filter((value) => value === placeholder).length,
+      0,
+      `preparedBy=${JSON.stringify(preparedBy)} must never render placeholder text`,
     );
+    for (const label of ["Dibuat oleh", "Diperiksa oleh", "Disetujui oleh"]) {
+      assert.ok(strings.includes(label), `signature label ${label} must stay visible`);
+    }
   }
 });
 
