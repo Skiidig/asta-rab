@@ -11,17 +11,15 @@ import {
   formatPercentLabel,
 } from "@/lib/format";
 import {
-  calculateItemAmount,
   calculateRabTotalsFromSubtotal,
   DEFAULT_PPN_RATE,
   normalizePercent,
   type RabTotals,
 } from "@/lib/rab-calc";
 import {
+  summarizeDisplayRows,
   summarizeGroups,
   type DisplayRow,
-  type GroupSummary,
-  type GroupSummaryRow,
 } from "@/lib/rab-hierarchy";
 import { cn } from "@/lib/utils";
 import type { RabWorkItem } from "@/types";
@@ -35,67 +33,6 @@ function parsePercentInput(raw: string): number | null {
   const value = Number(trimmed.replace(",", "."));
   if (!Number.isFinite(value) || value < 0 || value > 100) return null;
   return value;
-}
-
-/**
- * Hitung `GroupSummary` langsung dari `displayRows` dalam satu lintasan O(n),
- * identik dengan `summarizeGroups()` tanpa memanggil `buildDisplayRows()` ulang.
- */
-function summarizeDisplayRows(
-  displayRows: DisplayRow[],
-  ungroupedLabel = "Tanpa kelompok",
-): GroupSummary {
-  const rows: GroupSummaryRow[] = [];
-  let currentGroup: GroupSummaryRow | null = null;
-  let ungrouped: GroupSummaryRow | null = null;
-  let itemCount = 0;
-  let total = 0;
-
-  const ungroupedBucket = (): GroupSummaryRow => {
-    if (!ungrouped) {
-      ungrouped = {
-        key: "ungrouped",
-        label: ungroupedLabel,
-        itemCount: 0,
-        amount: 0,
-      };
-    }
-    return ungrouped;
-  };
-
-  for (const row of displayRows) {
-    if (row.kind === "heading") {
-      if (row.depth === 0) {
-        currentGroup = {
-          key: `group-${rows.length}`,
-          label: row.label,
-          itemCount: 0,
-          amount: 0,
-        };
-        rows.push(currentGroup);
-      }
-      continue;
-    }
-
-    if (row.kind !== "item") continue;
-
-    const amount = calculateItemAmount(row.item);
-    itemCount += 1;
-    total += amount;
-
-    if (row.item.groupName && currentGroup) {
-      currentGroup.itemCount += 1;
-      currentGroup.amount += amount;
-    } else {
-      const bucket = ungroupedBucket();
-      bucket.itemCount += 1;
-      bucket.amount += amount;
-    }
-  }
-
-  if (ungrouped) rows.push(ungrouped);
-
-  return { rows, itemCount, total };
 }
 
 /**

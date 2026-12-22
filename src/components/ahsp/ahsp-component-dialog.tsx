@@ -272,9 +272,9 @@ function AhspComponentForm({
         {draft?.catalogItemId ? (
           <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
             <Info className="mt-0.5 size-3.5 shrink-0" />
-            Nama, satuan, dan harga disalin dari katalog. Mengubahnya di sini
-            tidak mengubah item katalog, dan perubahan katalog tidak mengubah
-            analisis ini.
+            Nama, satuan, dan harga disalin dari katalog. Harga komponen yang
+            tertaut otomatis mengikuti perubahan harga di katalog; mengubahnya
+            di sini tidak mengubah item katalog.
           </p>
         ) : null}
 

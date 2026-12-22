@@ -13,7 +13,7 @@ Live app: [asta-rab.vercel.app](https://asta-rab.vercel.app)
 - **Autosave queue:** Optimistic inline edits with a 500 ms per-row debounce, serialized through an in-memory queue (`src/lib/save-queue.ts`) with idempotent retries and flush on tab hide.
 - **Excel import & export (`exceljs`):** `.xlsx` import with Indonesian/English header detection, separate locale parsing for Volume vs. Price, DB-length validation, and partial-import guards. Exports link a `Rekapitulasi` summary sheet to the `RAB` detail sheet with cross-sheet formulas.
 - **PDF export (`jsPDF` + `jspdf-autotable`):** Dynamically loaded client-side A4 export with group recapitulation, page-break guards, optional company letterhead, and signature block.
-- **Price catalog & AHSP:** Reusable materials, labor, and equipment rates. AHSP prices use BigInt integer math (micro-unit coefficients, cent-scaled prices) to avoid floating-point drift; copied items save as snapshots, so later catalog edits never change past RABs.
+- **Price catalog & AHSP:** Reusable materials, labor, and equipment rates. AHSP prices use BigInt integer math (micro-unit coefficients, cent-scaled prices) to avoid floating-point drift. Harga item katalog yang berubah otomatis menyinkronkan komponen AHSP yang tertaut (trigger `0010` + data layer), sedangkan item RAB yang sudah dibuat tetap berupa snapshot independen.
 - **Themes & layout:** Light, dark, and system themes in `localStorage`; responsive sidebar on desktop, drawer on mobile.
 
 ## Screenshots
@@ -62,8 +62,8 @@ npm install
 ### Database
 
 In the Supabase SQL Editor:
-- **Fresh project:** Run [`supabase/schema.sql`](supabase/schema.sql) (already includes migrations `0002` through `0009`).
-- **Existing project:** Run migrations `0002` through `0009` in `supabase/migrations/` in order.
+- **Fresh project:** Run [`supabase/schema.sql`](supabase/schema.sql) (already includes migrations `0002` through `0010`).
+- **Existing project:** Run migrations `0002` through `0010` in `supabase/migrations/` in order.
 
 ### Environment
 

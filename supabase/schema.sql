@@ -177,6 +177,36 @@ create trigger ahsp_components_set_updated_at
   before update on public.ahsp_components
   for each row execute function public.set_updated_at();
 
+-- Cascade harga katalog → komponen AHSP tertaut (selaras dengan
+-- supabase/migrations/0010_catalog_price_cascade.sql).
+create or replace function public.sync_ahsp_component_prices_on_catalog_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.unit_price is distinct from old.unit_price then
+    update public.ahsp_components ac
+       set unit_price = new.unit_price
+      from public.ahsp_analyses a
+     where a.id = ac.analysis_id
+       and a.user_id = new.user_id
+       and ac.catalog_item_id = new.id
+       and ac.unit_price is distinct from new.unit_price;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.sync_ahsp_component_prices_on_catalog_update()
+  from public, anon, authenticated;
+
+drop trigger if exists price_catalog_sync_ahsp_price on public.price_catalog;
+create trigger price_catalog_sync_ahsp_price
+  after update of unit_price on public.price_catalog
+  for each row execute function public.sync_ahsp_component_prices_on_catalog_update();
+
 -- ----------------------------------------------------------------------------
 -- Row Level Security — hanya pemilik data yang dapat mengaksesnya
 -- ----------------------------------------------------------------------------

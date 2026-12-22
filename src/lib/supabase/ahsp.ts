@@ -307,6 +307,23 @@ export async function updateAhspComponentRecord(
   return mapAhspComponentRow(data as AhspComponentRow);
 }
 
+/**
+ * Selaraskan harga komponen AHSP yang tertaut ke item katalog setelah harga
+ * master berubah. RLS membatasi update ke komponen milik pengguna sendiri.
+ */
+export async function syncAhspComponentPricesForCatalogItem(
+  catalogItemId: string,
+  unitPrice: number,
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase
+    .from("ahsp_components")
+    .update({ unit_price: clampUnitPrice(unitPrice) })
+    .eq("catalog_item_id", catalogItemId);
+
+  if (error) throw ahspError("menyelaraskan harga komponen AHSP", error);
+}
+
 export async function deleteAhspComponentRecord(id: string): Promise<void> {
   const supabase = getSupabaseClient();
   const { error } = await supabase.from("ahsp_components").delete().eq("id", id);

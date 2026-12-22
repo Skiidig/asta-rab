@@ -15,9 +15,9 @@ import { toErrorMessage } from "@/lib/errors";
 import { useAuth } from "@/components/providers/auth-provider";
 import {
   DEFAULT_PPN_RATE,
-  calculateItemAmount,
   calculateRabTotals,
   calculateRabTotalsFromSubtotal,
+  itemAmountScaled,
   normalizePercent,
 } from "@/lib/rab-calc";
 import {
@@ -245,10 +245,9 @@ function applySingleItemUpdate(
     [documentId]: nextItemsList,
   };
 
-  const delta =
-    calculateItemAmount(updatedItem) - calculateItemAmount(previousItem);
-
-  if (delta === 0) {
+  // Edit non-nominal (mis. uraian/satuan) tidak mengubah total dokumen maupun
+  // proyek — pertahankan referensi array lama seperti fast path sebelumnya.
+  if (itemAmountScaled(updatedItem) === itemAmountScaled(previousItem)) {
     return {
       ...state,
       items: nextItems,
@@ -266,54 +265,50 @@ function applySingleItemUpdate(
   }
 
   const previousDoc = state.documents[docIndex];
-  const baseDocTotal = Number.isFinite(previousDoc.total)
-    ? previousDoc.total
-    : 0;
   const ppnEnabled = previousDoc.ppnEnabled === true;
-  let nextDocTotal: number;
-  let nextDoc: RabDocument;
-
-  if (ppnEnabled) {
-    const baseSubtotal = previousDoc.subtotal ?? previousDoc.total;
-    const safeSubtotal = Number.isFinite(baseSubtotal) ? baseSubtotal : 0;
-    const nextSubtotal = clampNonNegativeTotal(safeSubtotal + delta);
-    const nextTotals = calculateRabTotalsFromSubtotal(nextSubtotal, {
-      ppnEnabled: true,
-      ppnRate: previousDoc.ppnRate,
-    });
-    nextDocTotal = nextTotals.grandTotal;
-    nextDoc = {
-      ...previousDoc,
-      subtotal: nextTotals.subtotal,
-      ppnAmount: nextTotals.ppnAmount,
-      total: nextDocTotal,
-    };
-  } else {
-    nextDocTotal = clampNonNegativeTotal(baseDocTotal + delta);
-    nextDoc = {
-      ...previousDoc,
-      total: nextDocTotal,
-    };
-  }
-  const appliedDelta = nextDocTotal - baseDocTotal;
+  // Hitung ulang total dari daftar item yang sudah termuat memakai jalur exact
+  // (BigInt 12 desimal), bukan menambah delta float ke total sebelumnya —
+  // akumulasi delta pada ribuan ketukan tidak boleh menggeser subtotal/PPN.
+  const nextTotals = calculateRabTotals(nextItemsList, {
+    ppnEnabled,
+    ppnRate: previousDoc.ppnRate,
+  });
+  const nextDoc: RabDocument = ppnEnabled
+    ? {
+        ...previousDoc,
+        subtotal: nextTotals.subtotal,
+        ppnAmount: nextTotals.ppnAmount,
+        total: nextTotals.grandTotal,
+      }
+    : {
+        ...previousDoc,
+        total: nextTotals.grandTotal,
+      };
 
   const nextDocuments = state.documents.slice();
   nextDocuments[docIndex] = nextDoc;
 
+  // Total proyek dihitung ulang dari seluruh dokumen (urutan sama dengan
+  // `recomputeWorkspace`) agar tidak mewarisi galat delta beruntun.
   let nextProjects = state.projects;
-  if (appliedDelta !== 0) {
-    const projectIndex = state.projects.findIndex(
-      (entry) => entry.id === previousDoc.projectId,
+  const projectIndex = state.projects.findIndex(
+    (entry) => entry.id === previousDoc.projectId,
+  );
+  if (projectIndex !== -1) {
+    const projectId = previousDoc.projectId;
+    const projectTotal = nextDocuments.reduce(
+      (sum, entry) =>
+        entry.projectId === projectId && Number.isFinite(entry.total)
+          ? sum + entry.total
+          : sum,
+      0,
     );
-    if (projectIndex !== -1) {
-      const previousProject = state.projects[projectIndex];
-      const baseProjectTotal = Number.isFinite(previousProject.totalRab)
-        ? previousProject.totalRab
-        : 0;
+    const previousProject = state.projects[projectIndex];
+    if (previousProject.totalRab !== projectTotal) {
       nextProjects = state.projects.slice();
       nextProjects[projectIndex] = {
         ...previousProject,
-        totalRab: clampNonNegativeTotal(baseProjectTotal + appliedDelta),
+        totalRab: clampNonNegativeTotal(projectTotal),
       };
     }
   }
@@ -916,32 +911,28 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
               }
             }
 
-            const baseDocTotal = Number.isFinite(existing.total)
-              ? existing.total
-              : 0;
-            const appliedDelta = totals.grandTotal - baseDocTotal;
-
             const nextDocuments = state.documents.slice();
             nextDocuments[docIndex] = nextDocument;
 
             let nextProjects = state.projects;
-            if (appliedDelta !== 0) {
-              const projectIndex = state.projects.findIndex(
-                (project) => project.id === existing.projectId,
+            const projectIndex = state.projects.findIndex(
+              (project) => project.id === existing.projectId,
+            );
+            if (projectIndex !== -1) {
+              const projectId = existing.projectId;
+              const projectTotal = nextDocuments.reduce(
+                (sum, entry) =>
+                  entry.projectId === projectId && Number.isFinite(entry.total)
+                    ? sum + entry.total
+                    : sum,
+                0,
               );
-              if (projectIndex !== -1) {
-                const previousProject = state.projects[projectIndex];
-                const baseProjectTotal = Number.isFinite(
-                  previousProject.totalRab,
-                )
-                  ? previousProject.totalRab
-                  : 0;
+              const previousProject = state.projects[projectIndex];
+              if (previousProject.totalRab !== projectTotal) {
                 nextProjects = state.projects.slice();
                 nextProjects[projectIndex] = {
                   ...previousProject,
-                  totalRab: clampNonNegativeTotal(
-                    baseProjectTotal + appliedDelta,
-                  ),
+                  totalRab: clampNonNegativeTotal(projectTotal),
                 };
               }
             }

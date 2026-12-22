@@ -443,8 +443,9 @@ export function AhspEditor({ analysisId }: { analysisId: string }) {
 
       <p className="text-xs leading-relaxed text-muted-foreground">
         Koefisien dan harga dasar diisi manual oleh Anda — aplikasi tidak
-        menyediakan angka standar AHSP. Nilai dari katalog disalin sebagai
-        snapshot, jadi perubahan katalog tidak mengubah analisis ini.
+        menyediakan angka standar AHSP. Harga komponen yang diambil dari
+        katalog otomatis mengikuti perubahan harga katalog; komponen manual
+        tidak terpengaruh.
       </p>
 
       <AhspFormDialog

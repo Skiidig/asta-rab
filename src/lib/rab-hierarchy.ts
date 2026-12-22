@@ -1,5 +1,8 @@
 import type { RabWorkItem } from "@/types";
-import { calculateItemAmount } from "@/lib/rab-calc";
+import {
+  itemAmountScaled,
+  scaledAmountToNumber,
+} from "@/lib/rab-calc";
 
 /**
  * Model tampilan tabel RAB bergaya Excel.
@@ -146,10 +149,12 @@ export function buildDisplayRows(items: RabWorkItem[]): DisplayRow[] {
     level: 0 | 1 | 2;
     label: string;
     key: string;
-    amount: number;
+    /** Akumulasi exact berskala 12 desimal agar subtotal tanpa galat float. */
+    amountScaled: bigint;
   }
 
   const stack: OpenNode[] = [];
+  const ZERO_SCALED = BigInt(0);
   let headingSeq = 0;
 
   const closeTo = (target: number) => {
@@ -163,7 +168,7 @@ export function buildDisplayRows(items: RabWorkItem[]): DisplayRow[] {
         depth: node.level,
         label:
           node.level === 0 ? `Total ${node.label}` : `Subtotal ${node.label}`,
-        amount: node.amount,
+        amount: scaledAmountToNumber(node.amountScaled),
       });
     }
   };
@@ -190,7 +195,12 @@ export function buildDisplayRows(items: RabWorkItem[]): DisplayRow[] {
 
       const key = `heading-${headingSeq}`;
       headingSeq += 1;
-      stack.push({ level: level as 0 | 1 | 2, label, key, amount: 0 });
+      stack.push({
+        level: level as 0 | 1 | 2,
+        label,
+        key,
+        amountScaled: ZERO_SCALED,
+      });
 
       rows.push({
         kind: "heading",
@@ -210,8 +220,8 @@ export function buildDisplayRows(items: RabWorkItem[]): DisplayRow[] {
     }
 
     itemNumber += 1;
-    const amount = calculateItemAmount(item);
-    for (const node of stack) node.amount += amount;
+    const amountScaled = itemAmountScaled(item);
+    for (const node of stack) node.amountScaled += amountScaled;
     rows.push({ kind: "item", key: item.id, item, number: itemNumber });
   }
 
@@ -1095,55 +1105,90 @@ export function summarizeGroups(
   items: RabWorkItem[],
   ungroupedLabel = "Tanpa kelompok",
 ): GroupSummary {
-  const rows: GroupSummaryRow[] = [];
-  let currentGroup: GroupSummaryRow | null = null;
-  let ungrouped: GroupSummaryRow | null = null;
-  let itemCount = 0;
-  let total = 0;
+  return summarizeDisplayRows(buildDisplayRows(items), ungroupedLabel);
+}
 
-  const ungroupedBucket = (): GroupSummaryRow => {
+/**
+ * Rekap per GROUP utama langsung dari baris tampilan yang sudah dihitung.
+ *
+ * Satu sumber untuk editor (`RabSummary`), PDF, dan Excel — termasuk aturan
+ * pengelompokan label kosong/whitespace — sehingga rekap layar tidak mungkin
+ * berbeda dari ekspor. Nominal diakumulasi dalam bilangan bulat berskala 12
+ * desimal lalu dikonversi sekali di akhir.
+ */
+export function summarizeDisplayRows(
+  displayRows: DisplayRow[],
+  ungroupedLabel = "Tanpa kelompok",
+): GroupSummary {
+  interface Bucket {
+    row: GroupSummaryRow;
+    amountScaled: bigint;
+  }
+
+  const buckets: Bucket[] = [];
+  let currentGroup: Bucket | null = null;
+  let ungrouped: Bucket | null = null;
+  let itemCount = 0;
+  let totalScaled = BigInt(0);
+
+  const ungroupedBucket = (): Bucket => {
     if (!ungrouped) {
       ungrouped = {
-        key: "ungrouped",
-        label: ungroupedLabel,
-        itemCount: 0,
-        amount: 0,
+        row: {
+          key: "ungrouped",
+          label: ungroupedLabel,
+          itemCount: 0,
+          amount: 0,
+        },
+        amountScaled: BigInt(0),
       };
     }
     return ungrouped;
   };
 
-  for (const row of buildDisplayRows(items)) {
+  for (const row of displayRows) {
     if (row.kind === "heading") {
       if (row.depth === 0) {
         currentGroup = {
-          key: `group-${rows.length}`,
-          label: row.label,
-          itemCount: 0,
-          amount: 0,
+          row: {
+            key: `group-${buckets.length}`,
+            label: row.label,
+            itemCount: 0,
+            amount: 0,
+          },
+          amountScaled: BigInt(0),
         };
-        rows.push(currentGroup);
+        buckets.push(currentGroup);
       }
       continue;
     }
 
     if (row.kind !== "item") continue;
 
-    const amount = calculateItemAmount(row.item);
+    const amountScaled = itemAmountScaled(row.item);
     itemCount += 1;
-    total += amount;
+    totalScaled += amountScaled;
 
     if (effectiveHierarchyPath(row.item).groupName && currentGroup) {
-      currentGroup.itemCount += 1;
-      currentGroup.amount += amount;
+      currentGroup.row.itemCount += 1;
+      currentGroup.amountScaled += amountScaled;
     } else {
       const bucket = ungroupedBucket();
-      bucket.itemCount += 1;
-      bucket.amount += amount;
+      bucket.row.itemCount += 1;
+      bucket.amountScaled += amountScaled;
     }
   }
 
-  if (ungrouped) rows.push(ungrouped);
+  // Bucket "Tanpa kelompok" selalu di akhir daftar (perilaku lama).
+  if (ungrouped) buckets.push(ungrouped);
+  const rows = buckets.map((bucket) => {
+    bucket.row.amount = scaledAmountToNumber(bucket.amountScaled);
+    return bucket.row;
+  });
 
-  return { rows, itemCount, total };
+  return {
+    rows,
+    itemCount,
+    total: scaledAmountToNumber(totalScaled),
+  };
 }

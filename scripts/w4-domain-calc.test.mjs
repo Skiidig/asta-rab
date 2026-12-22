@@ -254,7 +254,12 @@ test("RAB: enabled PPN computes half-up PPN to cents and exact grand total", () 
 
 test("RAB: grandTotal avoids float noise and stays precise to 6 decimals", () => {
   const noisySubtotal = [item(1, 0.1), item(1, 0.2)];
-  assert.notEqual(calc.calculateRabTotal(noisySubtotal), 0.3);
+  assert.equal(calc.calculateRabTotal(noisySubtotal), 0.3);
+  assert.equal(calc.calculateRabTotal([item(3, 0.1)]), 0.3);
+  assert.equal(
+    calc.calculateRabTotal(Array.from({ length: 100 }, () => item(0.1, 3))),
+    30,
+  );
   const totals = calc.calculateRabTotals(noisySubtotal, {
     ppnEnabled: true,
     ppnRate: 11,

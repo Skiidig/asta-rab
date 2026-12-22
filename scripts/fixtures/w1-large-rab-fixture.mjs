@@ -446,10 +446,36 @@ export function createLargeRabFixture(options = {}) {
     }
   }
 
-  const total = items.reduce(
-    (sum, item) => sum + item.volume * item.unitPrice,
-    0,
-  );
+  // Exact decimal total (skala 12 desimal, half-up) — sama dengan engine
+  // produksi sehingga tidak ada selisih float pada parity lintas-engine.
+  const total = (() => {
+    const scale = 12;
+    const divisor = BigInt(10) ** BigInt(scale);
+    const pow10 = (n) => BigInt(10) ** BigInt(n);
+    const toScaled = (value) => {
+      const text = String(value);
+      const [mantissa, exponentText] = text.split(/[eE]/);
+      const exponent = exponentText === undefined ? 0 : Number(exponentText);
+      const [integerPart, fractionPart = ""] = mantissa.split(".");
+      const digits = BigInt(`${integerPart}${fractionPart}`.replace(/^0+(?=\d)/, ""));
+      const scaled = digits * divisor;
+      const shift = exponent - fractionPart.length;
+      if (shift >= 0) return scaled * pow10(shift);
+      const div = pow10(-shift);
+      const remainder = scaled % div;
+      return remainder * 2n >= div ? scaled / div + 1n : scaled / div;
+    };
+    let sum = 0n;
+    for (const item of items) {
+      const product = toScaled(item.volume) * toScaled(item.unitPrice);
+      const remainder = product % divisor;
+      sum += remainder * 2n >= divisor ? product / divisor + 1n : product / divisor;
+    }
+    const digits = sum.toString().padStart(scale + 1, "0");
+    const integer = digits.slice(0, digits.length - scale);
+    const fraction = digits.slice(-scale).replace(/0+$/, "");
+    return Number(`${integer}${fraction ? `.${fraction}` : ""}`);
+  })();
 
   const meta = {
     requestedItemCount: itemCount,

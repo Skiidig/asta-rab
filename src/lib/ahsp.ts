@@ -66,7 +66,6 @@ export interface AhspComponentInput {
 // Literal BigInt (`0n`) tidak tersedia pada target ES2017 di tsconfig, jadi
 // konstanta dibuat lewat pemanggilan BigInt(). Nilai dan hasilnya identik.
 const MICRO_PER_UNIT = BigInt(1_000_000);
-const CENTS_PER_UNIT = BigInt(100);
 const ZERO = BigInt(0);
 const TWO = BigInt(2);
 const OVERHEAD_HALF_BASIS_POINT = BigInt(5000);
@@ -183,9 +182,20 @@ export function componentCostCents(coefficient: number, unitPrice: number): bigi
   return (micro * cents + MICRO_PER_UNIT / TWO) / MICRO_PER_UNIT;
 }
 
+/** Konversi bilangan bulat sen ke rupiah (2 desimal) lewat string desimal. */
+function centsToNumber(cents: bigint): number {
+  if (cents === ZERO) return 0;
+  const negative = cents < ZERO;
+  const magnitude = negative ? -cents : cents;
+  const digits = magnitude.toString().padStart(3, "0");
+  const whole = digits.slice(0, digits.length - 2);
+  const fraction = digits.slice(-2);
+  return Number(`${negative ? "-" : ""}${whole}.${fraction}`);
+}
+
 /** Biaya satu komponen dalam rupiah (2 desimal). */
 export function componentCost(coefficient: number, unitPrice: number): number {
-  return Number(componentCostCents(coefficient, unitPrice)) / Number(CENTS_PER_UNIT);
+  return centsToNumber(componentCostCents(coefficient, unitPrice));
 }
 
 export interface AhspCostInput {
@@ -203,7 +213,7 @@ export function totalCostCents(components: AhspCostInput[]): bigint {
 
 /** Total biaya seluruh komponen dalam rupiah. */
 export function totalCost(components: AhspCostInput[]): number {
-  return Number(totalCostCents(components)) / Number(CENTS_PER_UNIT);
+  return centsToNumber(totalCostCents(components));
 }
 
 /** Normalisasi Overhead & Profit: 0..100, 2 desimal, default 0. */
@@ -244,7 +254,7 @@ export function analysisSubtotalCents(analysis: { components: AhspComponent[] })
 
 /** Subtotal komponen sebelum overhead & profit, dalam rupiah. */
 export function analysisSubtotal(analysis: { components: AhspComponent[] }): number {
-  return Number(analysisSubtotalCents(analysis)) / Number(CENTS_PER_UNIT);
+  return centsToNumber(analysisSubtotalCents(analysis));
 }
 
 /** Nominal overhead & profit analisis dalam sen. */
@@ -257,7 +267,7 @@ export function analysisOverheadCents(analysis: AhspCostAnalysis): bigint {
 
 /** Nominal overhead & profit analisis dalam rupiah. */
 export function analysisOverhead(analysis: AhspCostAnalysis): number {
-  return Number(analysisOverheadCents(analysis)) / Number(CENTS_PER_UNIT);
+  return centsToNumber(analysisOverheadCents(analysis));
 }
 
 /** Total harga satuan analisis (subtotal komponen + overhead & profit), dalam sen. */
@@ -362,6 +372,38 @@ export function resourceCategoryFromCatalogCategory(
 }
 
 /**
+ * Terapkan harga katalog terbaru ke seluruh komponen AHSP yang tertaut ke item
+ * katalog tersebut (cascade harga master → analisa AHSP).
+ *
+ * Murni: tidak memutasi masukan. Analisis yang tidak memakai item katalog ini
+ * dikembalikan dengan referensi yang sama sehingga pemanggil bisa mendeteksi
+ * perubahan lewat perbandingan identitas.
+ */
+export function applyCatalogPriceToAnalyses<T extends { components: AhspComponent[] }>(
+  analyses: T[],
+  catalogItemId: string,
+  unitPrice: number,
+): T[] {
+  const nextPrice = clampUnitPrice(unitPrice);
+  let changedAny = false;
+
+  const next = analyses.map((analysis) => {
+    let changed = false;
+    const components = analysis.components.map((component) => {
+      if (component.catalogItemId !== catalogItemId) return component;
+      if (component.unitPrice === nextPrice) return component;
+      changed = true;
+      return { ...component, unitPrice: nextPrice };
+    });
+    if (!changed) return analysis;
+    changedAny = true;
+    return { ...analysis, components };
+  });
+
+  return changedAny ? next : analyses;
+}
+
+/**
  * Nilai yang disalin ke item RAB saat memilih pekerjaan dari AHSP.
  *
  * Harga satuan = total analisis (hasil perhitungan komponen). Setelah masuk RAB,
@@ -377,5 +419,5 @@ export function ahspAnalysisToWorkItemPreset(analysis: AhspAnalysisDetail) {
 
 /** Total harga satuan sebuah analisis (subtotal komponen + overhead & profit). */
 export function analysisTotal(analysis: AhspCostAnalysis): number {
-  return Number(analysisTotalCents(analysis)) / Number(CENTS_PER_UNIT);
+  return centsToNumber(analysisTotalCents(analysis));
 }

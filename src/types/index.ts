@@ -146,9 +146,10 @@ export interface AhspComponent {
   id: string;
   analysisId: string;
   /**
-   * Referensi informatif ke katalog harga. `null` untuk komponen manual.
-   * Nama, satuan, dan harga sudah disalin ke kolom komponen sehingga
-   * perubahan/penghapusan katalog tidak memengaruhi analisis ini.
+   * Referensi ke katalog harga. `null` untuk komponen manual. Nama, satuan,
+   * dan harga disalin ke kolom komponen; harga komponen yang tertaut mengikuti
+   * perubahan harga item katalog (cascade), sedangkan perubahan/penghapusan
+   * katalog tidak menghapus komponen ini (`ON DELETE SET NULL`).
    */
   catalogItemId: string | null;
   /** Nama material/tenaga kerja/peralatan */

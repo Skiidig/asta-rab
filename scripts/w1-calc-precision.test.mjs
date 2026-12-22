@@ -225,47 +225,49 @@ test("rab-calc calculateRabTotal: empty and invalid-only documents total zero", 
   );
 });
 
-test("rab-calc drift: 0.1/0.2/19.99 replicate IEEE-754 double results exactly, and stay within tolerance of decimal truth", () => {
-  // Single products (deterministic IEEE-754 double arithmetic).
-  assert.equal(rabCalc.calculateItemAmount({ volume: 0.1, unitPrice: 3 }), 0.30000000000000004);
+test("rab-calc exact decimals: 0.1/0.2/19.99 never drift and totals match decimal truth", () => {
+  // Single products are computed on integer-scaled decimals, so binary float
+  // artifacts never leak into amounts (`0.1 × 3` is 0.3, not 0.30000000000000004).
+  assert.equal(rabCalc.calculateItemAmount({ volume: 0.1, unitPrice: 3 }), 0.3);
   assert.equal(rabCalc.calculateItemAmount({ volume: 19.99, unitPrice: 3 }), 59.97);
   assert.equal(rabCalc.calculateItemAmount({ volume: 3, unitPrice: 19.99 }), 59.97);
 
-  // Exact pins for the sequential-double sums, plus tolerance checks
-  // against the true decimal value so the drift magnitude is bounded.
+  // Exact decimal totals — zero accumulation drift regardless of item count.
   const threeTenths = rabCalc.calculateRabTotal([
     { volume: 0.1, unitPrice: 1 },
     { volume: 0.2, unitPrice: 1 },
   ]);
-  assert.equal(threeTenths, 0.30000000000000004);
+  assert.equal(threeTenths, 0.3);
   assertClose(threeTenths, 0.3, 1e-15, "0.1 + 0.2");
 
   const threeByThree = rabCalc.calculateRabTotal(
     Array.from({ length: 3 }, () => ({ volume: 0.1, unitPrice: 3 })),
   );
-  assert.equal(threeByThree, 0.9000000000000001);
+  assert.equal(threeByThree, 0.9);
   assertClose(threeByThree, 0.9, 1e-15, "3 x (0.1 x 3)");
 
   const hundredTenths = rabCalc.calculateRabTotal(
     Array.from({ length: 100 }, () => ({ volume: 0.1, unitPrice: 1 })),
   );
-  assert.equal(hundredTenths, 9.99999999999998);
+  assert.equal(hundredTenths, 10);
   assertClose(hundredTenths, 10, 1e-9, "100 x 0.1");
 
   const thousandTenths = rabCalc.calculateRabTotal(
     Array.from({ length: 1000 }, () => ({ volume: 0.1, unitPrice: 1 })),
   );
-  assert.equal(thousandTenths, 99.9999999999986);
+  assert.equal(thousandTenths, 100);
   assertClose(thousandTenths, 100, 1e-7, "1000 x 0.1");
 
   const hundred1999 = rabCalc.calculateRabTotal(
     Array.from({ length: 100 }, () => ({ volume: 19.99, unitPrice: 1 })),
   );
+  assert.equal(hundred1999, 1999);
   assertClose(hundred1999, 1999, 1e-9, "100 x 19.99");
 
   const hundredThirds = rabCalc.calculateRabTotal(
     Array.from({ length: 100 }, () => ({ volume: 0.333333, unitPrice: 3 })),
   );
+  assert.equal(hundredThirds, 99.9999);
   assertClose(hundredThirds, 99.9999, 1e-9, "100 x (0.333333 x 3)");
 });
 

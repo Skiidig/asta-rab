@@ -20,7 +20,12 @@ import {
   fetchCatalogItems,
   updateCatalogItemRecord,
 } from "@/lib/supabase/catalog";
+import { syncAhspComponentPricesForCatalogItem } from "@/lib/supabase/ahsp";
 import type { CatalogItem } from "@/types";
+import {
+  applyCatalogPriceCascadeToAhspCache,
+  resetAhspCache,
+} from "@/hooks/use-ahsp";
 
 export type CatalogStatus = "loading" | "ready" | "error";
 
@@ -224,6 +229,18 @@ export function useCatalog() {
           sortByName(current.map((item) => (item.id === id ? updated : item))),
         setItems,
       );
+      // Cascade harga master → seluruh komponen AHSP yang tertaut. Trigger DB
+      // (migrasi 0010) juga melakukan hal yang sama; update klien menjaga
+      // perilaku tetap benar sebelum migrasi diterapkan dan menyegarkan cache.
+      try {
+        await syncAhspComponentPricesForCatalogItem(id, updated.unitPrice);
+        applyCatalogPriceCascadeToAhspCache(id, updated.unitPrice);
+      } catch (caught) {
+        resetAhspCache();
+        throw new Error(
+          `Harga katalog tersimpan, tetapi gagal menyelaraskan komponen AHSP: ${toErrorMessage(caught)}`,
+        );
+      }
       return updated;
     },
     [userId],

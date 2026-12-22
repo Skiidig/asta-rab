@@ -70,3 +70,6 @@ serviceAccountKey.json
 *.log
 /tmp/
 /dist/
+
+# Autonomous marathon workspace (local QA artifacts, never committed)
+/_marathon/

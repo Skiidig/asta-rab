@@ -15,6 +15,7 @@ import {
   updateAhspComponentRecord,
 } from "@/lib/supabase/ahsp";
 import type { AhspAnalysisInput, AhspComponentInput } from "@/lib/ahsp";
+import { applyCatalogPriceToAnalyses } from "@/lib/ahsp";
 import { toErrorMessage } from "@/lib/errors";
 import { registerSessionCacheReset } from "@/lib/session-caches";
 import type { AhspAnalysisDetail, AhspComponent } from "@/types";
@@ -90,6 +91,36 @@ function getCachedItem(
 function notifyListListeners(items: AhspAnalysisDetail[]) {
   for (const listener of ahspListListeners) {
     listener(items);
+  }
+}
+
+/** Sinkronkan cache AHSP setelah harga satu item katalog berubah. */
+export function applyCatalogPriceCascadeToAhspCache(
+  catalogItemId: string,
+  unitPrice: number,
+): void {
+  for (const [userId, list] of ahspListCache) {
+    const nextList = applyCatalogPriceToAnalyses(list, catalogItemId, unitPrice);
+    if (nextList === list) continue;
+    ahspListCache.set(userId, nextList);
+    const byId = new Map(nextList.map((analysis) => [analysis.id, analysis]));
+    ahspItemCache.set(userId, byId);
+    if (activeOwnerId !== userId) continue;
+    notifyListListeners(nextList);
+    for (const analysis of nextList) {
+      notifyItemListeners(analysis.id, analysis);
+    }
+  }
+
+  // Analisis yang hanya tersimpan di cache satuan (deep-link dingin, tanpa
+  // daftar penuh) juga harus mengikuti harga katalog terbaru.
+  for (const [userId, map] of ahspItemCache) {
+    for (const [id, analysis] of map) {
+      const [next] = applyCatalogPriceToAnalyses([analysis], catalogItemId, unitPrice);
+      if (next === analysis) continue;
+      map.set(id, next);
+      if (activeOwnerId === userId) notifyItemListeners(id, next);
+    }
   }
 }
 

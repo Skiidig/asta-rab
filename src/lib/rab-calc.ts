@@ -27,29 +27,73 @@ export const RAB_UNITS: RabUnit[] = [
 
 /**
  * Amount for one line item: `volume × unitPrice`.
+ *
+ * Perkalian dilakukan pada bilangan bulat berskala 12 desimal (cukup untuk
+ * presisi kolom DB volume 6 desimal + harga 2 desimal) lalu dibulatkan
+ * half-up, sehingga artefak floating point (`0.1 × 3 = 0.30000000000000004`)
+ * tidak pernah bocor ke nominal, ekspor, maupun rekapitulasi.
  * Invalid input (NaN, negative, Infinity) is treated as zero.
  */
 export function calculateItemAmount(item: Pick<RabWorkItem, "volume" | "unitPrice">) {
+  return scaledAmountToNumber(itemAmountScaled(item));
+}
+
+/**
+ * Jumlah nominal satu baris dalam satuan bulat berskala `10^RAB_AMOUNT_SCALE`.
+ * Titik desimal dihitung secara eksak dari representasi desimal angka masukan.
+ */
+export function itemAmountScaled(
+  item: Pick<RabWorkItem, "volume" | "unitPrice">,
+): bigint {
   const volume = sanitizeNumber(item.volume);
   const unitPrice = sanitizeNumber(item.unitPrice);
-  return volume * unitPrice;
+  if (volume === 0 || unitPrice === 0) return BIG_ZERO;
+
+  const volumeScaled = decimalToScaledInteger(volume, RAB_AMOUNT_SCALE);
+  const priceScaled = decimalToScaledInteger(unitPrice, RAB_AMOUNT_SCALE);
+  if (volumeScaled === BIG_ZERO || priceScaled === BIG_ZERO) return BIG_ZERO;
+
+  const product = volumeScaled * priceScaled;
+  const divisor = AMOUNT_SCALE_DIVISOR;
+  const quotient = product / divisor;
+  const remainder = product % divisor;
+  return remainder * BIG_TWO >= divisor ? quotient + BIG_ONE : quotient;
+}
+
+/** Konversi nominal berskala `10^RAB_AMOUNT_SCALE` menjadi Number. */
+export function scaledAmountToNumber(scaled: bigint): number {
+  if (scaled === BIG_ZERO) return 0;
+  return Number(scaledIntegerToDecimal(scaled, RAB_AMOUNT_SCALE));
+}
+
+/** Jumlah seluruh baris dalam satuan bulat berskala `10^RAB_AMOUNT_SCALE`. */
+export function calculateRabTotalScaled(
+  items: Pick<RabWorkItem, "volume" | "unitPrice">[],
+): bigint {
+  let total = BIG_ZERO;
+  for (const item of items) {
+    total += itemAmountScaled(item);
+  }
+  return total;
 }
 
 /** Sum of all line-item amounts — subtotal pra-PPN dokumen RAB. */
 export function calculateRabTotal(items: Pick<RabWorkItem, "volume" | "unitPrice">[]) {
-  return items.reduce((total, item) => total + calculateItemAmount(item), 0);
+  return scaledAmountToNumber(calculateRabTotalScaled(items));
 }
 
 export const DEFAULT_PPN_RATE = 11;
 /**
- * Presisi desimal nominal RAB untuk penjumlahan exact (skala 8 desimal).
- *
- * `rab_items.volume` adalah `numeric(18,6)` dan `unit_price` adalah
- * `numeric(16,2)`, sehingga hasil kali satu baris tepat sampai 8 desimal.
- * View `rab_document_summaries` menghitung PPN dari subtotal exact 8 desimal
- * tersebut; klien wajib memakai skala yang sama agar tidak selisih 1 sen.
+ * Presisi desimal nominal RAB untuk penjumlahan exact (skala 8 desimal),
+ * sesuai hasil kali kolom DB `numeric(18,6) × numeric(16,2)`.
  */
 export const RAB_DECIMAL_SCALE = 8;
+/**
+ * Skala internal nominal baris & total (12 desimal). Menampung seluruh presisi
+ * hasil kali DB (maks. 8 desimal) sekaligus nilai pecahan sangat kecil dari
+ * input pengguna tanpa pembulatan dini.
+ */
+export const RAB_AMOUNT_SCALE = 12;
 
 export interface RabPpnConfig {
   ppnEnabled?: boolean;
@@ -66,10 +110,6 @@ const BIG_ZERO = BigInt(0);
 const BIG_ONE = BigInt(1);
 const BIG_TWO = BigInt(2);
 const BIG_TEN = BigInt(10);
-/** 100 × 10^RAB_DECIMAL_SCALE: mengubah ticks berskala 10^8 × basis points ke sen. */
-const PPN_DENOMINATOR = BigInt(10_000_000_000);
-/** 10^(RAB_DECIMAL_SCALE - 2): mengubah sen ke skala nominal 8 desimal. */
-const CENTS_TO_RAB_SCALE = BigInt(1_000_000);
 const MAX_PERCENT = 100;
 
 function pow10(exponent: number): bigint {
@@ -79,6 +119,15 @@ function pow10(exponent: number): bigint {
   }
   return result;
 }
+
+/**
+ * 100 × 10^RAB_AMOUNT_SCALE: mengubah ticks berskala 10^12 × basis points
+ * persen (× 100) menjadi sen (× 100 rupiah).
+ */
+const PPN_DENOMINATOR = BigInt(100) * pow10(RAB_AMOUNT_SCALE);
+/** 10^(RAB_AMOUNT_SCALE - 2): mengubah sen ke skala nominal 12 desimal. */
+const CENTS_TO_RAB_SCALE = pow10(RAB_AMOUNT_SCALE - 2);
+const AMOUNT_SCALE_DIVISOR = pow10(RAB_AMOUNT_SCALE);
 
 /**
  * Ubah angka desimal (termasuk notasi eksponen dari `String(number)`) menjadi
@@ -163,7 +212,7 @@ export function calculateRabTotalsFromSubtotal(
     return { subtotal: safeSubtotal, ppnAmount: 0, grandTotal: safeSubtotal };
   }
 
-  const subtotalScaled = decimalToScaledInteger(safeSubtotal, RAB_DECIMAL_SCALE);
+  const subtotalScaled = decimalToScaledInteger(safeSubtotal, RAB_AMOUNT_SCALE);
   const { ppnCents, grandScaled } = applyPpnToScaledSubtotal(
     subtotalScaled,
     ppnRate,
@@ -172,9 +221,7 @@ export function calculateRabTotalsFromSubtotal(
   return {
     subtotal: safeSubtotal,
     ppnAmount: Number(scaledIntegerToDecimal(ppnCents, 2)),
-    grandTotal: Number(
-      scaledIntegerToDecimal(grandScaled, RAB_DECIMAL_SCALE),
-    ),
+    grandTotal: scaledAmountToNumber(grandScaled),
   };
 }
 
@@ -188,29 +235,15 @@ function applyPpnToScaledSubtotal(subtotalScaled: bigint, ppnRate: number) {
 }
 
 /**
- * Exact scaled line amount at `RAB_DECIMAL_SCALE` decimals, rounded half-up.
- * Inputs are sanitized non-negative numbers; product is computed in BigInt so
- * large DB-valid values do not lose precision through binary floats.
- */
-function scaledLineAmount(volume: number, unitPrice: number): bigint {
-  const volumeScaled = decimalToScaledInteger(volume, RAB_DECIMAL_SCALE);
-  const priceScaled = decimalToScaledInteger(unitPrice, RAB_DECIMAL_SCALE);
-  const product = volumeScaled * priceScaled;
-  const divisor = pow10(RAB_DECIMAL_SCALE);
-  const quotient = product / divisor;
-  const remainder = product % divisor;
-  return remainder * BIG_TWO >= divisor ? quotient + BIG_ONE : quotient;
-}
-
-/**
  * Hitung `subtotal`, `ppnAmount`, dan `grandTotal` RAB dari item + konfigurasi
  * PPN.
  *
- * Saat PPN aktif, subtotal dijumlahkan exact dari produk desimal tiap baris
- * (skala 8 desimal) sehingga PPN dan grand total sama dengan view database
- * untuk input pada presisi kolom DB (volume maks. 6 desimal, harga maks. 2
- * desimal). Saat PPN nonaktif, perilaku lama (`calculateRabTotal`)
- * dipertahankan.
+ * Subtotal selalu dijumlahkan exact dari produk desimal tiap baris pada skala
+ * 12 desimal (BigInt), sehingga `subtotal` sama dengan
+ * `calculateRabTotal(items)` dan tidak ada akumulasi galat floating point.
+ * Saat PPN aktif, `ppnAmount` dibulatkan half-up ke sen dan `grandTotal`
+ * ditambahkan exact — identik dengan view Postgres
+ * (`round(subtotal * ppn_rate / 100, 2)`) untuk input pada presisi kolom DB.
  */
 export function calculateRabTotals(
   items: Pick<RabWorkItem, "volume" | "unitPrice">[],
@@ -222,21 +255,11 @@ export function calculateRabTotals(
     DEFAULT_PPN_RATE,
   );
 
-  if (!ppnEnabled) {
-    const subtotal = calculateRabTotal(items);
+  const subtotalScaled = calculateRabTotalScaled(items);
+  const subtotal = scaledAmountToNumber(subtotalScaled);
+
+  if (!ppnEnabled || subtotalScaled === BIG_ZERO || ppnRate === 0) {
     return { subtotal, ppnAmount: 0, grandTotal: subtotal };
-  }
-
-  let subtotalScaled = BIG_ZERO;
-  for (const item of items) {
-    subtotalScaled += scaledLineAmount(
-      sanitizeNumber(item.volume),
-      sanitizeNumber(item.unitPrice),
-    );
-  }
-
-  if (subtotalScaled === BIG_ZERO) {
-    return { subtotal: 0, ppnAmount: 0, grandTotal: 0 };
   }
 
   const { ppnCents, grandScaled } = applyPpnToScaledSubtotal(
@@ -245,13 +268,9 @@ export function calculateRabTotals(
   );
 
   return {
-    subtotal: Number(
-      scaledIntegerToDecimal(subtotalScaled, RAB_DECIMAL_SCALE),
-    ),
+    subtotal,
     ppnAmount: Number(scaledIntegerToDecimal(ppnCents, 2)),
-    grandTotal: Number(
-      scaledIntegerToDecimal(grandScaled, RAB_DECIMAL_SCALE),
-    ),
+    grandTotal: scaledAmountToNumber(grandScaled),
   };
 }
 
