@@ -58,7 +58,7 @@ export function StatCard({
         </span>
       </div>
 
-      <p className="mt-3 text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+      <p className="mt-3 text-xl font-semibold tracking-tight whitespace-nowrap text-foreground tabular-nums 2xl:text-2xl">
         {value}
       </p>
 

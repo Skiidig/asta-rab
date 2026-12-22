@@ -485,11 +485,20 @@ const ItemRowView = memo(function ItemRowView({
       </td>
 
       <td className="px-3 py-1.5" data-col="price" data-row-id={item.id}>
-        <NumberInput
-          value={item.unitPrice}
-          onChange={(value) => onChangeItem(item.id, { unitPrice: value ?? 0 })}
-          ariaLabel={`Harga satuan baris ${number}`}
-        />
+        <div className="relative">
+          <span
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-[11px] font-medium text-muted-foreground"
+          >
+            Rp
+          </span>
+          <NumberInput
+            value={item.unitPrice}
+            onChange={(value) => onChangeItem(item.id, { unitPrice: value ?? 0 })}
+            ariaLabel={`Harga satuan baris ${number}`}
+            className="pl-7"
+          />
+        </div>
       </td>
 
       <td className="px-3 py-1.5 text-right text-[13px] font-medium whitespace-nowrap text-foreground tabular-nums">
@@ -592,7 +601,7 @@ const HeadingRowView = memo(
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="min-w-0 break-words">{row.label}</span>
             {isGroup && meta ? (
-              <span className="text-[11px] font-normal whitespace-nowrap text-muted-foreground tabular-nums">
+              <span className="text-[11px] font-normal tracking-normal whitespace-nowrap text-muted-foreground normal-case tabular-nums">
                 {meta.itemCount} item · {formatIDRMoney(meta.total)}
               </span>
             ) : null}
@@ -1840,6 +1849,11 @@ export function WorkItemsTable({
         </div>
       </div>
 
+      <p className="border-b border-border bg-background/60 px-3 py-1.5 text-[11px] text-muted-foreground sm:hidden">
+        Geser tabel ke samping untuk melihat kolom Volume, Harga Satuan, dan
+        Jumlah Harga.
+      </p>
+
       <div ref={tableRef} className="relative max-h-[70dvh] overflow-auto">
         <table
           className="w-full min-w-[880px] border-collapse text-sm"
@@ -1976,13 +1990,14 @@ export function WorkItemsTable({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-background/40 px-3 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
           <Button
             variant="secondary"
             size="sm"
             onClick={() => void runAdd("footer")}
             disabled={addingTarget !== null}
             aria-busy={addingTarget === "footer" || undefined}
+            className="col-span-2 sm:col-auto"
           >
             {addingTarget === "footer" ? (
               <Loader2 className="animate-spin" aria-hidden />

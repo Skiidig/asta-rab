@@ -138,7 +138,7 @@ export function DocumentHeader({
             <SaveStatusIndicator documentId={document.id} />
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="grid w-full grid-cols-2 gap-2 [&>*]:w-full sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:[&>*]:w-auto">
             {onCompare ? (
               <Button variant="outline" size="sm" onClick={onCompare}>
                 <ArrowLeftRight />
@@ -156,7 +156,7 @@ export function DocumentHeader({
           </div>
         </div>
 
-        <dl className="mt-5 grid gap-x-6 gap-y-3 border-t border-border pt-4 text-[13px] sm:grid-cols-2 xl:grid-cols-4">
+        <dl className="mt-5 grid gap-x-6 gap-y-3 border-t border-border pt-4 text-[13px] sm:grid-cols-2 xl:grid-cols-[1.4fr_1fr_1fr_1fr]">
           <DetailItem icon={Building2} label="Proyek" value={document.projectName} />
           <DetailItem icon={UserRound} label="Klien" value={document.client} />
           <DetailItem icon={MapPin} label="Lokasi" value={document.location} />
@@ -185,7 +185,7 @@ function DetailItem({
       <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={1.8} />
       <div className="min-w-0">
         <dt className="text-[11px] text-muted-foreground">{label}</dt>
-        <dd className="truncate font-medium text-foreground" title={value}>
+        <dd className="font-medium break-words text-foreground" title={value}>
           {value}
         </dd>
       </div>

@@ -24,10 +24,17 @@ export function ProjectTable({
   projects,
   className,
   emptyState,
+  compact = false,
 }: {
   projects: Project[];
   className?: string;
   emptyState?: React.ReactNode;
+  /**
+   * Mode ringkas untuk dashboard: daftar baris fleksibel (bukan tabel lebar)
+   * agar Total RAB dan Status selalu terbaca penuh di panel sempit tanpa
+   * scroll horizontal pada layar 1280 px.
+   */
+  compact?: boolean;
 }) {
   if (projects.length === 0) {
     return (
@@ -40,6 +47,48 @@ export function ProjectTable({
           />
         )}
       </div>
+    );
+  }
+
+  if (compact) {
+    return (
+      <ul className={cn("divide-y divide-border", className)}>
+        {projects.map((project) => (
+          <li key={project.id}>
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5">
+              <div className="min-w-0 flex-1 basis-[200px]">
+                <Link
+                  href={`/projects/${project.id}`}
+                  title={project.name}
+                  className="font-medium break-words text-foreground hover:text-primary"
+                >
+                  {project.name}
+                </Link>
+                <div className="mt-0.5 text-xs text-muted-foreground">
+                  <span className="block break-words">{project.client || "—"}</span>
+                  <span className="block whitespace-nowrap tabular-nums">
+                    {project.documentCount} dokumen RAB
+                  </span>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2.5">
+                <span className="text-right text-[13px] font-medium whitespace-nowrap tabular-nums text-foreground">
+                  {formatIDRMoney(project.totalRab)}
+                </span>
+                <ProjectStatusBadge status={project.status} />
+                <ButtonLink
+                  href={`/projects/${project.id}`}
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Lihat detail proyek ${project.name}`}
+                >
+                  <ArrowUpRight className="size-4" />
+                </ButtonLink>
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
     );
   }
 

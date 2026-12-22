@@ -143,6 +143,7 @@ export function DashboardView() {
               <div className="hidden md:block">
                 <ProjectTable
                   projects={recentProjects}
+                  compact
                   className="rounded-none border-x-0 border-b-0 shadow-none"
                 />
               </div>

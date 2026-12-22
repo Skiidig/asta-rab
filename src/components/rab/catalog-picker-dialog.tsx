@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { BookOpen, SearchX } from "lucide-react";
+import { BookOpen, ChevronRight, SearchX } from "lucide-react";
 
 import { DataError } from "@/components/shared/data-error";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -202,8 +202,13 @@ export function CatalogPickerDialog({
               )}
             </div>
           ) : (
-            <ul className="space-y-1">
-              {filtered.map((item) => (
+            <>
+              <p className="mb-1.5 flex items-center justify-between px-3 text-[11px] text-muted-foreground tabular-nums">
+                <span>{filtered.length} item tersedia</span>
+                <span>Klik untuk memilih</span>
+              </p>
+              <ul className="space-y-1">
+                {filtered.map((item) => (
                 <li key={item.id}>
                   <button
                     type="button"
@@ -216,7 +221,7 @@ export function CatalogPickerDialog({
                       }
                       onPick(item, selectedPlacement?.context);
                     }}
-                    className="flex w-full items-start justify-between gap-3 rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:border-border hover:bg-background focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 focus-visible:outline-none"
+                    className="flex w-full items-center justify-between gap-3 rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:border-border hover:bg-background focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 focus-visible:outline-none"
                   >
                     <span className="min-w-0">
                       <span
@@ -229,13 +234,18 @@ export function CatalogPickerDialog({
                         {item.category} · per {item.unit}
                       </span>
                     </span>
-                    <span className="shrink-0 text-[13px] font-medium tabular-nums text-foreground">
+                    <span className="flex shrink-0 items-center gap-1.5 text-[13px] font-medium tabular-nums text-foreground">
                       {formatIDRMoney(item.unitPrice)}
+                      <ChevronRight
+                        aria-hidden
+                        className="size-4 text-muted-foreground/70"
+                      />
                     </span>
                   </button>
                 </li>
-              ))}
-            </ul>
+                ))}
+              </ul>
+            </>
           )}
         </div>
 

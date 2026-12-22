@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowUpRight, Clock3 } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 import type { RabDocument } from "@/types";
 
 /**
@@ -31,7 +32,12 @@ export function RecentDocumentsCard({
             Belum ada dokumen RAB.
           </p>
         ) : (
-          documents.map((document) => (
+          documents.map((document) => {
+            const projectName = document.projectName.trim();
+            const titleAlreadyNamesProject =
+              projectName.length > 0 &&
+              document.title.toLowerCase().includes(projectName.toLowerCase());
+            return (
             <Link
               key={document.id}
               href={`/rab/${document.id}`}
@@ -46,10 +52,17 @@ export function RecentDocumentsCard({
                   {document.title}
                 </span>
                 <span className="mt-0.5 block min-w-0 text-xs text-muted-foreground">
-                  <span className="line-clamp-2 break-words">
-                    {document.projectName}
+                  {projectName && !titleAlreadyNamesProject ? (
+                    <span className="line-clamp-2 break-words">{projectName}</span>
+                  ) : null}
+                  <span
+                    className={cn(
+                      "block tabular-nums",
+                      projectName && !titleAlreadyNamesProject ? "mt-0.5" : "mt-0",
+                    )}
+                  >
+                    {document.itemCount} item
                   </span>
-                  <span className="mt-0.5 block tabular-nums">{document.itemCount} item</span>
                 </span>
               </span>
               <ArrowUpRight
@@ -57,7 +70,8 @@ export function RecentDocumentsCard({
                 className="size-4 shrink-0 text-muted-foreground/60 transition-colors group-hover:text-primary"
               />
             </Link>
-          ))
+            );
+          })
         )}
       </CardContent>
     </Card>

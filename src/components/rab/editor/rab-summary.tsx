@@ -151,6 +151,11 @@ export function RabSummary({
         </p>
       </div>
 
+      <p className="border-b border-border bg-background/60 px-3 py-1.5 text-[11px] text-muted-foreground sm:hidden">
+        Geser tabel ke samping untuk melihat nominal dan persentase tiap
+        kelompok.
+      </p>
+
       <div className="overflow-x-auto">
         <table className="w-full min-w-[540px] border-collapse text-sm">
           <caption className="sr-only">
