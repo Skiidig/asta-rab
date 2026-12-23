@@ -278,6 +278,9 @@ function isHeaderContinuationRow(
   for (let column = 0; column < secondary.length; column += 1) {
     const cell = secondary[column];
     if (cell === null || cell === undefined || String(cell).trim() === "") continue;
+    // Kolom uraian berisi teks pekerjaan, bukan anotasi header. Baris pendek
+    // seperti "Uraian" atau "Harga" setelah header adalah data/heading rusak.
+    if (column === mapping.description) return false;
     if (!isHeaderContinuationCell(cell, primary[column])) return false;
     if (!mappedColumns.has(column)) {
       const primaryText = String(primary[column] ?? "").trim();

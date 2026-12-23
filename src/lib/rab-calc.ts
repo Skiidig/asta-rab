@@ -211,24 +211,25 @@ export function calculateRabTotalsFromSubtotal(
   config: RabPpnConfig = {},
 ): RabTotals {
   const safeSubtotal = sanitizeNumber(subtotal);
+  const subtotalScaled = decimalToScaledInteger(safeSubtotal, RAB_AMOUNT_SCALE);
+  const canonicalSubtotal = scaledAmountToNumber(subtotalScaled);
   const ppnEnabled = config.ppnEnabled === true;
   const ppnRate = normalizePercent(
     config.ppnRate ?? DEFAULT_PPN_RATE,
     DEFAULT_PPN_RATE,
   );
 
-  if (!ppnEnabled || safeSubtotal === 0 || ppnRate === 0) {
-    return { subtotal: safeSubtotal, ppnAmount: 0, grandTotal: safeSubtotal };
+  if (!ppnEnabled || subtotalScaled === BIG_ZERO || ppnRate === 0) {
+    return { subtotal: canonicalSubtotal, ppnAmount: 0, grandTotal: canonicalSubtotal };
   }
 
-  const subtotalScaled = decimalToScaledInteger(safeSubtotal, RAB_AMOUNT_SCALE);
   const { ppnCents, grandScaled } = applyPpnToScaledSubtotal(
     subtotalScaled,
     ppnRate,
   );
 
   return {
-    subtotal: safeSubtotal,
+    subtotal: canonicalSubtotal,
     ppnAmount: Number(scaledIntegerToDecimal(ppnCents, 2)),
     grandTotal: scaledAmountToNumber(grandScaled),
   };

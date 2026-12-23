@@ -61,6 +61,10 @@ export interface ComparisonResult {
 
 const CENT_TOLERANCE = 0.005;
 
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
 function directionOf(difference: number): ComparisonDirection {
   if (Math.abs(difference) < CENT_TOLERANCE) return "same";
   return difference > 0 ? "up" : "down";
@@ -194,7 +198,7 @@ export function compareGroupSummaries(
         label: row.label,
         baseline: row.amount,
         comparison: null,
-        difference: -row.amount,
+        difference: normalizeZero(-row.amount),
         percent: null,
         status: "unpaired",
         baselineItems: row.itemCount,
@@ -210,8 +214,8 @@ export function compareGroupSummaries(
         label: row.label,
         baseline: row.amount,
         comparison: null,
-        difference: -row.amount,
-        percent: percentOf(row.amount, 0),
+        difference: normalizeZero(-row.amount),
+        percent: row.amount === 0 ? null : percentOf(row.amount, 0),
         status: "baseline_only",
         baselineItems: row.itemCount,
         comparisonItems: null,
@@ -230,7 +234,7 @@ export function compareGroupSummaries(
       label: row.label,
       baseline: row.amount,
       comparison: counterpart.amount,
-      difference: counterpart.amount - row.amount,
+      difference: normalizeZero(counterpart.amount - row.amount),
       percent: percentOf(row.amount, counterpart.amount),
       status: "matched",
       baselineItems: row.itemCount,
@@ -253,7 +257,7 @@ export function compareGroupSummaries(
       label: row.label,
       baseline: null,
       comparison: row.amount,
-      difference: row.amount,
+      difference: normalizeZero(row.amount),
       percent: null,
       status: baseGroup.length === 0 ? "comparison_only" : "unpaired",
       baselineItems: null,
@@ -261,13 +265,13 @@ export function compareGroupSummaries(
     });
   }
 
-  const difference = comparison.total - baseline.total;
+  const difference = normalizeZero(comparison.total - baseline.total);
 
   return {
     rows,
     baselineItems: baseline.itemCount,
     comparisonItems: comparison.itemCount,
-    itemDelta: comparison.itemCount - baseline.itemCount,
+    itemDelta: normalizeZero(comparison.itemCount - baseline.itemCount),
     baselineTotal: baseline.total,
     comparisonTotal: comparison.total,
     difference,
