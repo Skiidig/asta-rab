@@ -56,12 +56,6 @@ export interface LegacyMigrationSummary {
   itemCount: number;
 }
 
-export interface MigrationMarkerInput extends LegacyMigrationSummary {
-  projectCount: number;
-  documentCount: number;
-  itemCount: number;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

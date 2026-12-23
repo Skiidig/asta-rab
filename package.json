@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test \"scripts/*.test.mjs\" \"scripts/test-*.mjs\"",
     "test:ui": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "verify:marathon": "node scripts/verify-marathon.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

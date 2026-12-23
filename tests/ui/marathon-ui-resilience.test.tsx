@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -90,9 +90,9 @@ describe("Wave 5 UI resilience", () => {
     expect(screen.getByLabelText("Aktifkan PPN")).toBeChecked();
     expect(screen.getByLabelText("Tarif PPN (%)")).toHaveValue("12,5");
 
-    await act(async () => {
-      await user.click(screen.getByRole("button", { name: "Simpan PPN" }));
-    });
-    expect(onPpnChange).toHaveBeenCalledWith({ ppnEnabled: true, ppnRate: 12.5 });
+    await user.click(screen.getByRole("button", { name: "Simpan PPN" }));
+    await waitFor(() =>
+      expect(onPpnChange).toHaveBeenCalledWith({ ppnEnabled: true, ppnRate: 12.5 }),
+    );
   });
 });
