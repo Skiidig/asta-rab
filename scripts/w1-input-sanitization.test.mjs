@@ -855,21 +855,31 @@ test("header helpers: columnLetter, normalizeHeader, detectHeaderRow edge cases"
   assert.deepEqual(resolveHeader([], 5), { labels: [], usesSecondRow: false });
 });
 
-test("classifyImportMatrix WAVE2 FINDING: short first data row can be swallowed as header continuation", () => {
-  // WAVE2: when the row right after the header consists only of short tokens
-  // (<= 8 chars, <= 4 filled cells), resolveHeader treats it as a second
-  // header row — so a legitimate first data row with an empty description
-  // disappears from the plan entirely instead of surfacing as a problem.
-  const swallowed = [
+test("classifyImportMatrix W2 FIXED: short first data row is not swallowed as header continuation", () => {
+  // Sebelum perbaikan, baris data pendek (<= 8 karakter, <= 4 sel) tepat di
+  // bawah header dianggap baris header kedua sehingga baris valid pertama
+  // hilang dari rencana impor. Sekarang angka/kata non-header ditolak sebagai
+  // lanjutan header dan baris kosong-uraian muncul sebagai masalah.
+  const shortData = [
     ["Uraian Pekerjaan", "Volume", "Satuan", "Harga Satuan"],
     ["", 1, "m2", 1000],
     ["Item Valid", 1, "m2", 1000],
   ];
-  const resolved = resolveHeader(swallowed, 0);
-  assert.equal(resolved.usesSecondRow, true);
+  const resolved = resolveHeader(shortData, 0);
+  assert.equal(resolved.usesSecondRow, false);
+  const shortMapping = mapColumns(resolved.labels);
+  const shortPlan = classifyImportMatrix(shortData, shortMapping, 0);
+  assert.deepEqual(
+    shortPlan.problems.map((problem) => problem.rowNumber),
+    [2],
+  );
+  assert.ok(shortPlan.problems[0].reasons.includes("Uraian pekerjaan kosong"));
+  assert.deepEqual(
+    shortPlan.items.map((item) => item.description),
+    ["Item Valid"],
+  );
 
-  // With a long numeric token the same shape is NOT a header continuation,
-  // and the empty-description row correctly surfaces as a problem.
+  // Bentuk yang sama dengan token numerik panjang juga bukan header lanjutan.
   const surfaced = [
     ["Uraian Pekerjaan", "Volume", "Satuan", "Harga Satuan"],
     ["", 123456789, "m2", 1000],

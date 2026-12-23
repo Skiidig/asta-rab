@@ -56,6 +56,7 @@ import {
   numberFormatForField,
   parseWorkbookFile,
   resolveHeader,
+  selectInitialSheet,
   type ColumnMapping,
   type ImportFieldKey,
   type ImportOverrides,
@@ -260,9 +261,10 @@ export function ImportExcelDialog({
 
     try {
       const result = await parseWorkbookFile(selected);
-      const firstSheet = result.sheetNames[0];
+      const selection = selectInitialSheet(result);
+      const firstSheet = selection.sheetName;
       const firstMatrix = result.sheets[firstSheet] ?? [];
-      const headerIndex = detectHeaderRow(firstMatrix);
+      const headerIndex = selection.headerIndex;
 
       setParsed(result);
       setSheetName(firstSheet);

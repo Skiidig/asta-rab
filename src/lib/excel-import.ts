@@ -184,7 +184,11 @@ export function combineHeaderRows(primary: unknown[], secondary?: unknown[]): un
   });
 }
 
-/** Baris berikutnya terlihat seperti lanjutan header (mis. berisi "(Rp)"). */
+/**
+ * Baris berikutnya terlihat seperti lanjutan header (mis. berisi "(Rp)").
+ * Pemeriksaan dasar; `resolveHeader` menambahkan aturan konteks agar baris
+ * data/heading pendek tidak ikut tertelan sebagai header baris kedua.
+ */
 export function looksLikeHeaderContinuation(row: unknown[] | undefined): boolean {
   if (!row) return false;
   const filled = row.filter(
@@ -193,6 +197,96 @@ export function looksLikeHeaderContinuation(row: unknown[] | undefined): boolean
   if (filled.length === 0 || filled.length > 4) return false;
 
   return filled.every((cell) => String(cell).trim().length <= 8);
+}
+
+/** Kosakata header yang lazim pada sel lanjutan (mis. "Pekerjaan", "Rp"). */
+const HEADER_CONTINUATION_TOKENS = (() => {
+  const tokens = new Set<string>([
+    "rp",
+    "idr",
+    "%",
+    "biaya",
+    "pokok",
+    "pekerjaan",
+  ]);
+  for (const field of IMPORT_FIELDS) {
+    for (const source of [field.label, ...field.aliases]) {
+      for (const word of normalizeHeader(source).split(" ")) {
+        if (word.length >= 2) tokens.add(word);
+      }
+    }
+  }
+  for (const unit of RAB_UNITS) {
+    const normalized = normalizeHeader(unit);
+    if (normalized) tokens.add(normalized);
+  }
+  return tokens;
+})();
+
+/** Sel angka (termasuk format Indonesia/ambigu) tidak pernah bagian header. */
+function isNumericHeaderCell(value: unknown): boolean {
+  if (typeof value === "number") return true;
+  const text = String(value ?? "").trim();
+  if (!text) return false;
+  const status = inspectSpreadsheetNumber(text, "auto").status;
+  if (status === "ok" || status === "ambiguous" || status === "negative") {
+    return true;
+  }
+  return /^[+-]?\d/.test(text);
+}
+
+function isHeaderContinuationCell(cell: unknown, primaryCell: unknown): boolean {
+  const text = String(cell ?? "").trim();
+  if (!text) return true;
+  if (text.length > 8) return false;
+  const primaryText = String(primaryCell ?? "").trim();
+  // Label kurung: "(Rp)", "(%)", "(IDR)", "(m3)".
+  if (/^\(.*\)$/.test(text)) return true;
+  if (isNumericHeaderCell(text)) return false;
+  const normalized = normalizeHeader(text) || compactHeader(text);
+  if (!normalized) return false;
+  if (text === "%" || normalized === "%") return true;
+  if (HEADER_CONTINUATION_TOKENS.has(normalized)) return true;
+  const primaryNormalized = compactHeader(primaryText);
+  if (primaryNormalized) {
+    const compact = compactHeader(text);
+    if (
+      compact &&
+      (primaryNormalized.includes(compact) || compact.includes(primaryNormalized))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Baris kedua header hanya dianggap lanjutan bila seluruh sel terisinya
+ * berupa anotasi header yang wajar dan berada pada kolom yang dipetakan (atau
+ * kolom tanpa judul primary), bukan angka, dan bukan heading/data pendek.
+ */
+function isHeaderContinuationRow(
+  primary: unknown[],
+  secondary: unknown[] | undefined,
+): boolean {
+  if (!secondary || !looksLikeHeaderContinuation(secondary)) return false;
+  const mapping = mapColumns(primary);
+  const mappedColumns = new Set(
+    Object.values(mapping).filter((column): column is number => column !== null),
+  );
+
+  for (let column = 0; column < secondary.length; column += 1) {
+    const cell = secondary[column];
+    if (cell === null || cell === undefined || String(cell).trim() === "") continue;
+    if (!isHeaderContinuationCell(cell, primary[column])) return false;
+    if (!mappedColumns.has(column)) {
+      const primaryText = String(primary[column] ?? "").trim();
+      // Kolom berjudul (mis. "No") tapi tidak dipetakan adalah kolom kode,
+      // bukan bagian header lanjutan; teks di sana adalah heading/data.
+      if (primaryText) return false;
+    }
+  }
+  return true;
 }
 
 export interface ResolvedHeader {
@@ -208,7 +302,7 @@ export function resolveHeader(
   const primary = matrix[headerRowIndex] ?? [];
   const secondary = matrix[headerRowIndex + 1];
 
-  if (looksLikeHeaderContinuation(secondary)) {
+  if (isHeaderContinuationRow(primary, secondary)) {
     return { labels: combineHeaderRows(primary, secondary), usesSecondRow: true };
   }
 
@@ -263,6 +357,51 @@ export function detectHeaderRow(matrix: unknown[][], maxScan = 20): number {
   }
 
   return bestScore >= 2 ? bestIndex : 0;
+}
+
+export interface InitialSheetSelection {
+  sheetName: string;
+  headerIndex: number;
+}
+
+/**
+ * Pilih sheet yang paling mungkin berisi tabel detail RAB.
+ *
+ * Buku kerja ekspor aplikasi menaruh "Rekapitulasi" di sheet pertama dan
+ * "RAB" di sheet kedua; tanpa pemilihan ini impor ulang dimulai dari sheet
+ * ringkasan yang tidak punya kolom Volume/Harga Satuan. Urutan sheet dipakai
+ * sebagai penentu bila semua sheet memiliki skor sama.
+ */
+export function selectInitialSheet(
+  parsed: Pick<ParsedWorkbook, "sheetNames" | "sheets">,
+): InitialSheetSelection {
+  const sheetNames = parsed?.sheetNames ?? [];
+  if (sheetNames.length === 0) return { sheetName: "", headerIndex: 0 };
+
+  let bestSheetName = sheetNames[0];
+  let bestHeaderIndex = 0;
+  let bestScore = -1;
+
+  for (const sheetName of sheetNames) {
+    const matrix = parsed.sheets?.[sheetName] ?? [];
+    const headerIndex = detectHeaderRow(matrix);
+    const mapping = mapColumns(resolveHeader(matrix, headerIndex).labels);
+    const required =
+      mapping.description !== null &&
+      mapping.volume !== null &&
+      mapping.unitPrice !== null;
+    const mappedCount = Object.values(mapping).filter((value) => value !== null).length;
+    const hasDataRows = matrix.length > headerIndex + 1 ? 1 : 0;
+    const score = (required ? 1000 : 0) + mappedCount * 10 + hasDataRows;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestSheetName = sheetName;
+      bestHeaderIndex = headerIndex;
+    }
+  }
+
+  return { sheetName: bestSheetName, headerIndex: bestHeaderIndex };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1055,6 +1194,88 @@ export function classifyImportMatrix(
   let emptyUnits = 0;
   const dataStart = headerRowIndex + (usesSecondRow ? 2 : 1);
 
+  /**
+   * Indeks label ringkasan hasil ekspor ("Total X" / "Subtotal X") untuk
+   * menyimpulkan level heading yang labelnya tidak ber-kode (mis. baris
+   * gabungan hasil ekspor aplikasi). Hanya baris non-item yang dipetakan.
+   */
+  const summaryKindByRow = new Map<number, "total" | "subtotal">();
+  const summaryHints = new Map<
+    string,
+    { rowIndex: number; kind: "total" | "subtotal" }[]
+  >();
+  const normalizeSummaryKey = (value: string) =>
+    value.replace(/\s+/g, " ").trim().toLowerCase();
+  for (let index = dataStart; index < matrix.length; index += 1) {
+    const row = matrix[index] ?? [];
+    const rowDesc = String(cellAt(row, mapping.description) ?? "").trim();
+    const rowCode =
+      codeColumn === null ? "" : String(row[codeColumn] ?? "").trim();
+    let rowLabel = `${rowCode} ${rowDesc}`.replace(/\s+/g, " ").trim();
+    if (!rowLabel) {
+      rowLabel = fallbackMergedLabel(row, mapping, codeColumn).trim();
+    }
+    if (!rowLabel) continue;
+    const compactLabel = rowLabel.replace(/\s+/g, " ").trim();
+    const subtotalMatch = /^sub\s*total\s+(.+)$/i.exec(compactLabel);
+    const totalMatch = subtotalMatch ? null : /^total\s+(.+)$/i.exec(compactLabel);
+    if (!subtotalMatch && !totalMatch) continue;
+    const volumeOk =
+      inspectSpreadsheetNumber(cellAt(row, mapping.volume), numberFormat.volume)
+        .status === "ok";
+    const priceOk =
+      inspectSpreadsheetNumber(cellAt(row, mapping.unitPrice), numberFormat.money)
+        .status === "ok";
+    if (volumeOk && priceOk) continue;
+    const matchedSummary = subtotalMatch ?? totalMatch;
+    if (!matchedSummary) continue;
+    const key = normalizeSummaryKey(matchedSummary[1]);
+    if (!key) continue;
+    const kind: "total" | "subtotal" = subtotalMatch ? "subtotal" : "total";
+    summaryKindByRow.set(index, kind);
+    const entries = summaryHints.get(key) ?? [];
+    entries.push({ rowIndex: index, kind });
+    summaryHints.set(key, entries);
+  }
+
+  const headingLevelFromSummary = (
+    rowIndex: number,
+    ownLabel: string,
+  ): ImportRowKind | null => {
+    const key = normalizeSummaryKey(ownLabel);
+    if (!key) return null;
+    const entries = summaryHints.get(key);
+    if (!entries) return null;
+    const next = entries.find((entry) => entry.rowIndex > rowIndex);
+    if (!next) return null;
+    if (next.kind === "total") return "group";
+    if (currentSubgroup) return "item_group";
+    return summaryKindByRow.get(next.rowIndex + 1) === "subtotal"
+      ? "item_group"
+      : "subgroup";
+  };
+
+  const structuralPrefixKind = (text: string): ImportRowKind | null => {
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    if (/^(?:I|II|III|IV|V|VI|VII|VIII|IX|X)\.?\s+\S/.test(trimmed)) {
+      return "group";
+    }
+    if (/^[A-Z]\.\d+(?:\.\d+)*\s+\S/.test(trimmed)) {
+      return currentSubgroup || currentGroup ? "item_group" : "group";
+    }
+    if (/^[A-Z]\.\s+\S/.test(trimmed)) {
+      return currentGroup ? "subgroup" : "group";
+    }
+    if (/^[A-Z]\s+[A-Z0-9]/.test(trimmed)) {
+      return currentGroup ? "subgroup" : "group";
+    }
+    if (/^\d{1,5}(?:\.\d+)*\s+[A-Za-z(]/.test(trimmed)) {
+      return currentSubgroup || currentGroup ? "item_group" : "group";
+    }
+    return null;
+  };
+
   for (let index = dataStart; index < matrix.length; index += 1) {
     const row = matrix[index] ?? [];
     const rowNumber = index + 1;
@@ -1072,11 +1293,13 @@ export function classifyImportMatrix(
     const fileAmount = amountResult.status === "ok" ? amountResult.value : null;
 
     const mappedCells = [code, description, rawVolume, rawPrice, rawUnit, rawAmount];
-    const isEmpty = mappedCells.every(
-      (cell) => cell === null || cell === undefined || String(cell).trim() === "",
+    const hasMappedContent = mappedCells.some(
+      (cell) => cell !== null && cell !== undefined && String(cell).trim() !== "",
     );
-
-    if (isEmpty) {
+    const mergedFallbackLabel = hasMappedContent
+      ? ""
+      : fallbackMergedLabel(row, mapping, codeColumn);
+    if (!hasMappedContent && !mergedFallbackLabel) {
       skipped.push({ rowNumber, reason: "Baris kosong" });
       continue;
     }
@@ -1085,7 +1308,7 @@ export function classifyImportMatrix(
     const label =
       baseLabel ||
       (volume === null && unitPrice === null
-        ? fallbackMergedLabel(row, mapping, codeColumn)
+        ? mergedFallbackLabel || fallbackMergedLabel(row, mapping, codeColumn)
         : "");
     const override = overrides[rowNumber];
     const attemptedItem = isAttemptedItemRow(
@@ -1099,6 +1322,21 @@ export function classifyImportMatrix(
       rawAmount,
       amountResult,
     );
+    // Heading tanpa kolom kode (mis. baris gabungan hasil ekspor atau berkas
+    // tanpa kolom No): level disimpulkan dari label ringkasan "Total X" /
+    // "Subtotal X" lebih dulu, lalu dari prefiks struktural pada teks.
+    const summaryHeading =
+      !override && !isNumericRow(volume, unitPrice)
+        ? headingLevelFromSummary(index, label)
+        : null;
+    const prefixSource =
+      codeColumn === null || (code !== "" && description === "")
+        ? description || code
+        : "";
+    const headingKind =
+      !override && !isNumericRow(volume, unitPrice)
+        ? (summaryHeading ?? structuralPrefixKind(prefixSource))
+        : null;
 
     let kind: ImportRowKind;
 
@@ -1146,6 +1384,8 @@ export function classifyImportMatrix(
       kind = childOfSubgroup ? "item_group" : currentGroup ? "subgroup" : "group";
     } else if (NUMBER_PATTERN.test(code)) {
       kind = currentSubgroup || currentGroup ? "item_group" : "group";
+    } else if (headingKind) {
+      kind = headingKind;
     } else if (description.startsWith("-")) {
       // Subjudul "- ..." menjadi kelompok item bila belum ada kelompok item
       // aktif; bila sudah ada (mis. "- Pembesian" di bawah "1 Pek. Ring Balok
@@ -1268,7 +1508,7 @@ export function classifyImportMatrix(
       kind === "subgroup" ||
       kind === "item_group"
     ) {
-      const ownLabel = labelOf(code, description);
+      const ownLabel = labelOf(code, description) || label;
       const field =
         kind === "group"
           ? { label: "Nama kelompok", limit: DB_LIMITS.groupName }
@@ -1371,7 +1611,7 @@ export function classifyImportMatrix(
     };
 
     if (kind === "group") {
-      const own = labelOf(code, description);
+      const own = labelOf(code, description) || label;
       classified.groupName = own;
       currentGroup = own;
       currentGroupCode = code;
@@ -1381,14 +1621,14 @@ export function classifyImportMatrix(
       sectionSumScaled = BIG_ZERO;
       sinceSubtotalScaled = BIG_ZERO;
     } else if (kind === "subgroup") {
-      const own = labelOf(code, description);
+      const own = labelOf(code, description) || label;
       classified.groupName = currentGroup;
       classified.subgroupName = own;
       currentSubgroup = own;
       currentSubgroupCode = code;
       currentItemGroup = null;
     } else if (kind === "item_group") {
-      const own = labelOf(code, description);
+      const own = labelOf(code, description) || label;
       // Subjudul "-" yang berulang dalam subkelompok yang sama diberi nomor
       // agar blok-bloknya tidak tergabung menjadi satu kelompok.
       let groupLabel = own;
@@ -1478,6 +1718,48 @@ export function classifyImportMatrix(
         difference: fileValue === null ? null : fileValue - computedValue,
         scope,
       });
+
+      // Tutup konteks hierarki yang cocok dengan label ringkasan. Tanpa ini,
+      // item tanpa kelompok setelah "Total X" pada berkas hasil ekspor ikut
+      // terbawa masuk ke kelompok X terakhir.
+      if (!override) {
+        const compactLabel = label.replace(/\s+/g, " ").trim();
+        if (kind === "total") {
+          const match = /^total\s+(.+)$/i.exec(compactLabel);
+          if (match) {
+            const suffix = normalizeSummaryKey(match[1]);
+            if (
+              currentGroup &&
+              normalizeSummaryKey(currentGroup) === suffix
+            ) {
+              currentGroup = null;
+              currentGroupCode = null;
+              currentSubgroup = null;
+              currentSubgroupCode = null;
+              currentItemGroup = null;
+            }
+          }
+        } else {
+          const match = /^sub\s*total\s+(.+)$/i.exec(compactLabel);
+          if (match) {
+            const suffix = normalizeSummaryKey(match[1]);
+            if (
+              currentItemGroup &&
+              normalizeSummaryKey(currentItemGroup) === suffix
+            ) {
+              currentItemGroup = null;
+            }
+            if (
+              currentSubgroup &&
+              normalizeSummaryKey(currentSubgroup) === suffix
+            ) {
+              currentSubgroup = null;
+              currentSubgroupCode = null;
+              currentItemGroup = null;
+            }
+          }
+        }
+      }
 
       sinceSubtotalScaled = BIG_ZERO;
     }
