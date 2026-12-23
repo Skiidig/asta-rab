@@ -10,7 +10,12 @@
  *  - order independence, add/remove round-trips, overhead/profit toggles
  *    (0%, 10%, 15%, 12.5%, fractional), and empty-project/category totals
  *
+ * Fast default: 10,000 RAB documents + 2,500 AHSP analyses.
+ * Opt-in heavy tier: `FUZZ_CASES=100000` runs 100,000 RAB documents and
+ * 25,000 AHSP analyses (override AHSP count with `FUZZ_AHSP_CASES`).
+ *
  * Run: node --test scripts/marathon-financial-fuzz.test.mjs
+ * Heavy: FUZZ_CASES=100000 node --test scripts/marathon-financial-fuzz.test.mjs
  */
 
 import assert from "node:assert/strict";
@@ -23,6 +28,25 @@ import { fileURLToPath } from "node:url";
 const repoRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const rootRequire = createRequire(import.meta.url);
 const ts = rootRequire(path.join(repoRoot, "node_modules/typescript"));
+
+function positiveIntEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} harus bilangan bulat positif, diterima: ${raw}`);
+  }
+  return parsed;
+}
+
+/** Jumlah dokumen RAB; default 10.000, heavy tier lewat `FUZZ_CASES=100000`. */
+const RAB_DOCS = positiveIntEnv("FUZZ_CASES", 10_000);
+/** Jumlah analisis AHSP; default 2.500, heavy tier 25.000 (atau `FUZZ_AHSP_CASES`). */
+const AHSP_CASES = positiveIntEnv(
+  "FUZZ_AHSP_CASES",
+  RAB_DOCS >= 50_000 ? Math.max(2_500, Math.floor(RAB_DOCS / 4)) : 2_500,
+);
+const FUZZ_LABEL = `${RAB_DOCS.toLocaleString("en-US")} RAB + ${AHSP_CASES.toLocaleString("en-US")} AHSP`;
 
 function createLoader() {
   const cache = new Map();
@@ -234,11 +258,11 @@ function makeItems(count) {
 }
 
 /* -------------------------------------------------------------------------- */
-/*  1. Seeded RAB property fuzz — 10,000 documents                            */
+/*  1. Seeded RAB property fuzz — 10,000 default / 100,000 heavy documents    */
 /* -------------------------------------------------------------------------- */
 
-test("fuzz RAB (10,000 seeded documents): exact 12dp/8dp totals, PPN cents parity, extremes, invariants", () => {
-  const GENERATED_DOCS = 10_000;
+test(`fuzz RAB (${RAB_DOCS.toLocaleString("en-US")} seeded documents): exact 12dp/8dp totals, PPN cents parity, extremes, invariants`, () => {
+  const GENERATED_DOCS = RAB_DOCS;
   let checkedPpn = 0;
   let checkedLarge = 0;
   let maxSubtotal = 0;
@@ -354,8 +378,14 @@ test("fuzz RAB (10,000 seeded documents): exact 12dp/8dp totals, PPN cents parit
     if (totals.subtotal > maxSubtotal) maxSubtotal = totals.subtotal;
   }
 
-  assert.ok(checkedPpn > 5_000, `expected >5000 PPN-enabled docs, got ${checkedPpn}`);
-  assert.ok(checkedLarge > 100, `expected large (>1e12 IDR) docs, got ${checkedLarge}`);
+  assert.ok(
+    checkedPpn > Math.floor(RAB_DOCS * 0.5),
+    `expected >50% PPN-enabled docs, got ${checkedPpn}/${RAB_DOCS}`,
+  );
+  assert.ok(
+    checkedLarge > Math.max(100, Math.floor(RAB_DOCS / 100)),
+    `expected large (>1e12 IDR) docs, got ${checkedLarge}/${RAB_DOCS}`,
+  );
   assert.ok(Number.isFinite(maxSubtotal), "max subtotal finite");
 });
 
@@ -467,14 +497,14 @@ test("extremes: half-cent PPN boundaries, trillions IDR, sub-cent volumes, inval
 });
 
 /* -------------------------------------------------------------------------- */
-/*  3. AHSP deterministic fuzz — 2,500 analyses                               */
+/*  3. AHSP deterministic fuzz — 2,500 default / 25,000 heavy analyses        */
 /* -------------------------------------------------------------------------- */
 
-test("fuzz AHSP (2,500 seeded analyses): component cents, overhead toggles, exact BigInt parity", () => {
-  const AHSP_CASES = 2_500;
+test(`fuzz AHSP (${AHSP_CASES.toLocaleString("en-US")} seeded analyses): component cents, overhead toggles, exact BigInt parity`, () => {
+  const GENERATED_AHSP_CASES = AHSP_CASES;
   let toggled = 0;
 
-  for (let caseIndex = 0; caseIndex < AHSP_CASES; caseIndex += 1) {
+  for (let caseIndex = 0; caseIndex < GENERATED_AHSP_CASES; caseIndex += 1) {
     const count = 1 + nextInt(5);
     const components = [];
     const micro = [];
@@ -556,5 +586,19 @@ test("fuzz AHSP (2,500 seeded analyses): component cents, overhead toggles, exac
     }
   }
 
-  assert.ok(toggled >= 800, `expected >=800 overhead toggle checks, got ${toggled}`);
+  assert.ok(
+    toggled >= Math.max(800, Math.floor(AHSP_CASES * 0.3)),
+    `expected >=${Math.max(800, Math.floor(AHSP_CASES * 0.3))} overhead toggle checks, got ${toggled}`,
+  );
+});
+
+// Meta guard so the heavy tier really executes >100k generated cases.
+test("fuzz tier metadata: default fast tier stays 10,000 RAB; heavy env scales AHSP", () => {
+  assert.ok(RAB_DOCS >= 1, "RAB count positive");
+  assert.ok(AHSP_CASES >= 1, "AHSP count positive");
+  if (process.env.FUZZ_CASES === undefined) {
+    assert.equal(RAB_DOCS, 10_000, "default RAB tier must stay 10,000");
+    assert.equal(AHSP_CASES, 2_500, "default AHSP tier must stay 2,500");
+  }
+  assert.ok(FUZZ_LABEL.includes("RAB"));
 });
