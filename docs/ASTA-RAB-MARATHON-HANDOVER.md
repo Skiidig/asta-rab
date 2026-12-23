@@ -40,7 +40,13 @@ Path persis yang dibaca dan diikuti:
 | 4 | `626f484` | `fix(supabase): explicit column selects, DB-limit clamps/quantization, migration hardening; add static Supabase audit doc` |
 | 5 | `8002489` | `fix(ui): resync inline PPN controls, mobile 16px inputs & 44px tap targets, noscript; add responsive/a11y/perf gates` |
 | 6 | `b8f91be` | `chore(hygiene): enable strict unused checks, remove dead code, add unified verify:marathon gate` |
-| 7 | *(commit dokumen ini)* | `docs(marathon): add handover report for deep-hardening run` |
+| 7 | `d3731d5` | `docs(marathon): add deep-hardening handover report` |
+| 8 | `665145f` | `test(math): opt-in 100,000-case heavy fuzz tier (100k RAB + 25k AHSP)` |
+| 9 | `24af692` | `test(perf): add 10-minute heap/concurrency soak engine with bounded-growth assertions` |
+| 10 | `4a6c453` | `test(mutation): zero-dep mutation runner + sharp kill suite (calc 93%, AHSP 91%, import 87%, save 90%, errors 100%)` |
+| 11 | `ee633aa` | `fix(redteam-r1): canonicalize tiny subtotals, reject short header continuation rows, normalize zero diffs/percent` |
+| 12 | `8ad4cea` | `fix(redteam-r2): own-property error lookup, persisted-memory legacy owner, isolated UI save handlers` |
+| 13 | *(commit ini)* | `docs(marathon): append deep-extension phases A–E results to handover` |
 
 `main` divergence check: `git log -1 --oneline main` → `968cfc6 chore: bump version to 1.2.0` (tidak berubah sepanjang sesi).
 
@@ -280,3 +286,137 @@ Dokumen **proposal-only**, belum ada SQL yang dijalankan ke Supabase live. Isi u
 - Test existing disesuaikan bukti: `scripts/w1-input-sanitization.test.mjs` (WAVE2 FINDING → W2 FIXED), `scripts/w4-data-layer-ppn.test.mjs` (ekspektasi kolom eksplisit).
 
 **Catatan penutup:** semua angka di atas berasal dari eksekusi nyata; tidak ada klaim "compiles = done". Yang belum dapat diverifikasi tanpa akses live/staging sudah ditandai eksplisit di bagian 6.
+
+---
+
+# Deep Extension (Queued Continuation) — Phase A–E
+
+Sections 9–14 melengkapi laporan Wave 1–7 di atas. Semua pekerjaan dilakukan pada branch yang sama `marathon/asta-rab-overnight-deep`, tanpa push/merge ke `main`, tanpa dependency baru, tanpa menyentuh `.env*` atau Supabase live, dan seluruh scratch berada di luar repo.
+
+## 9. Phase A — Heavy 100,000-Case Fuzz Tier
+
+- **Commit:** `665145f`.
+- **File:** `scripts/marathon-financial-fuzz.test.mjs` — tier berat opt-in lewat `FUZZ_CASES=100000` (default suite tetap 10.000 RAB + 2.500 AHSP, cepat).
+- **Eksekusi final:** `FUZZ_CASES=100000 node --test --test-reporter=spec scripts/marathon-financial-fuzz.test.mjs`
+  - `fuzz RAB (100,000 seeded documents)` → **1483.68 ms**
+  - `fuzz AHSP (25,000 seeded analyses)` → **533.53 ms**
+  - `tests 4 | pass 4 | fail 0 | duration_ms 2357.83` (exit 0, wall ±3 s).
+- **Cakupan:** paritas 8-desimal PPN, kombinasi overhead/profit, batas multi-triliun IDR, asosiativitas, round-trip tambah/hapus, nilai tidak valid.
+- **Temuan:** tidak ada drift baru; tidak diperlukan perubahan engine pada Phase A.
+
+## 10. Phase B — 10-Minute Sustained Concurrency & Heap Soak
+
+- **Commit:** `24af692` (`scripts/soak-engine.mjs`, standalone; tidak masuk glob test cepat).
+- **Command:** `node --expose-gc scripts/soak-engine.mjs` (default `SOAK_MS=600000`, sample tiap 30 s).
+- **Hasil `SOAK_RESULT`:** seed `1352974558`, durasi **600061 ms** (10 menit wall-clock), `cycles: 17118`, `largeRecalcs: 17158`, `largeDisplayRecalcs: 4279`, `handlerGenerations: 71`, `changedCalls: 166399`, `itemUpdatedCalls: 42515`, `documentUpdatedCalls: 4240`, `boqChecksum: 118179230.90014648`, `samples: 22`.
+- **Heap:** `heapStartMB 16.61` → checkpoint pertama 30 s `14.31` → terakhir `14.43` → final `14.39`; **growth +0.12 MB** dari checkpoint pertama (range 0.12 MB); semua queue map (`itemWrites/documentWrites/failedOps/activeOps/retrying`) = **0** di setiap sampel; **`unhandledRejections: 0`**; verdict **`SOAK_PASS`** (exit 0 → `SOAK_EXIT:0`).
+
+| Detik | heapUsed MB | heapTotal MB | rss MB | external MB | Total antrean |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 16.61 | 35.11 | 95.61 | 11.21 | 0 |
+| 30 | 14.31 | 78.18 | 141.33 | 11.20 | 0 |
+| 60 | 14.32 | 80.43 | 143.00 | 11.20 | 0 |
+| 90 | 14.33 | 80.93 | 143.70 | 11.20 | 0 |
+| 120 | 14.34 | 80.93 | 144.50 | 11.20 | 0 |
+| 150 | 14.37 | 80.93 | 143.16 | 11.20 | 0 |
+| 180 | 14.38 | 81.43 | 145.78 | 11.20 | 0 |
+| 210 | 14.39 | 81.43 | 132.40 | 11.20 | 0 |
+| 240 | 14.40 | 81.68 | 129.56 | 11.20 | 0 |
+| 270 | 14.41 | 81.68 | 127.05 | 11.20 | 0 |
+| 300 | 14.41 | 81.68 | 123.11 | 11.20 | 0 |
+| 330 | 14.42 | 81.68 | 119.70 | 11.20 | 0 |
+| 360 | 14.42 | 81.68 | 121.53 | 11.20 | 0 |
+| 390 | 14.42 | 81.68 | 119.16 | 11.20 | 0 |
+| 420 | 14.42 | 81.68 | 121.96 | 11.20 | 0 |
+| 450 | 14.40 | 81.93 | 119.50 | 11.20 | 0 |
+| 480 | 14.42 | 81.68 | 119.18 | 11.20 | 0 |
+| 510 | 14.42 | 81.68 | 118.06 | 11.20 | 0 |
+| 540 | 14.42 | 81.93 | 118.09 | 11.20 | 0 |
+| 570 | 14.43 | 81.68 | 116.67 | 11.20 | 0 |
+| 600 | 14.43 | 81.68 | 118.63 | 11.20 | 0 |
+| 600 final | 14.39 | 81.68 | 118.64 | 11.20 | 0 |
+
+Tidak ditemukan kebocoran listener/queue/closure atau race baru; tidak ada patch produksi diperlukan pada Phase B.
+
+## 11. Phase C — Zero-Dependency Mutation Testing Loop
+
+- **Commit:** `4a6c453` — `scripts/mutation-runner.mjs` + `scripts/marathon-mutation-killers.test.mjs`.
+- **Restore safety:** setiap mutant dieksekusi dalam `try/finally` yang memulihkan byte asli (Buffer) dan runner memverifikasi `git diff --quiet` pada file sumber; semua run diakhiri `MUTATION_SOURCE_CLEAN_OK`. Tidak ada byte termutasi yang tertinggal.
+- **Scope module (high-risk):** `rab-calc.ts`, `ahsp.ts`, `excel-import.ts` + `rab-excel.ts` (top-level cosmetic constants dikecualikan), `save-queue.ts`, `supabase/errors.ts`.
+- **Hasil eksekusi terakhir tiap module (pass log scratch):**
+
+| Module | Total | Killed | Survived | Score | Pass |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `calc` | 137 | 128 | 9 | **93.43%** | pass 2 (sebelum 2 assertion fallback non-number ditambahkan) |
+| `ahsp` | 104 | 95 | 9 | **91.35%** | pass 2 |
+| `import-export` | 236 | 206 | 30 | **87.29%** | pass 2 |
+| `save-queue` | 101 | 91 | 10 | **90.10%** | pass 3 |
+| `errors` | 13 | 13 | 0 | **100.00%** | pass 2 |
+
+Semua modul memenuhi target ≥85% (math `calc` >90%; rerun `calc` tidak dijalankan setelah penambahan assertion fallback, sehingga skor yang dilaporkan adalah skor terukur 93.43%).
+
+### 11.1 Mutan setara / unreachable yang terdokumentasi
+
+- **`calc` (8 dari 9 survivor):** `50:7` guard nol redundan (hasil tetap 0), `148:20` dan `172:20` negasi nol tetap menghasilkan BigInt 0, `174:56` leading zero string tetap `Number` sama, `175:33`/`177:15` cabang `scale === 0` tidak pernah dipakai (skala 2/12), `220:7` berkat prioritas operator ekuivalen dengan shortcut (subtotal/rate nol tetap menghasilkan PPN 0), `299:34` `sanitizeNumber(0)` tetap +0. Satu survivor `196:47` (fallback non-number) ditutup oleh assertion tambahan di commit yang sama setelah run pass 2 (belum dihitung ulang).
+- **`ahsp` (9 dari 9):** `90:35` nol tetap 0, `130:42` cabang negatif unreachable karena input dinormalisasi non-negatif, `140:7`/`140:16`/`141:17` cabang shift positif/zero unreachable atau identik untuk `shift = 0`, `153:7` nilai tepat `maxValue` dikonversi BigInt identik, `180:7` salah satu nol tetap produk 0, `188:20` nol/negatif tidak pernah mencapai `centsToNumber` lewat API publik, `190:48` `padStart(3/4)` menghasilkan `Number` yang sama.
+- **`save-queue` (provably equivalent):** `378:22` nilai awal `retriedOnHide` selalu ditimpa `false` pada baris 383 sebelum dibaca. **Residual (8):** `116:26` batas `MAX_FLUSH_ROUNDS` (hanya teramati pada >6 putaran), `220:19` guard patch kosong, `335:22/25/60` batas loop `flushDocument`, `346:13` retry-wait swap (race timing test belum menangkapnya), `392:20/56` postcondition patch, `484:13` filter retry lintas dokumen. Skor 90.10% sudah di atas target; tidak ada yang diklaim setara tanpa bukti.
+- **`import-export` (provably equivalent / unreachable):** `228:41` cabang angka unreachable karena helper menerima string; `230:21` dan `240:21` sel kosong sudah di-skip pemanggil; `241:21`/`241:31` batas >8 sudah dijaga `looksLikeHeaderContinuation`; `248:7`/`248:50` `%` menjadi string kosong dan keluar di baris 247; `278:24` iterasi ekstra `undefined` di-skip; `343:19`/`344:19`/`381:34`/`382:25`/`383:20` nilai awal loop selalu ditimpa; `394:59`, `395:31/38/57` bobot skor monotonik/bergeser seragam sehingga urutan sheet tidak berubah; `659:7` token ambiguous selalu `normalized === null`. **Residual (12):** antara lain `230:7`, `232:7` (2 mutan), `233:12`, `272:7`, `286:31`, `322:19` (headerScore hanya 0/30/60/100 sehingga threshold >1 ekuivalen praktis), `326:50`, `603:29/33`, `621:27`, `100:23` (hanya teramati pada kelipatan 250 argumen). Skor 87.29% memenuhi target.
+
+Scratch backup mutator dihapus setelah run; `git status` bersih; source clean sebelum commit.
+
+## 12. Phase D — 3 Consecutive Rounds Red-Team QA (PoC-First)
+
+### Round 1 — Financial, Rounding & Import/Export Attacker — commit `ee633aa`
+
+- **PoC file:** `scripts/marathon-redteam-round1.test.mjs` (4 test). RED sebelum fix: 4 gagal dengan alasan tepat:
+  1. `calculateRabTotalsFromSubtotal(1e-13, PPN 11%)` mengembalikan `subtotal 1e-13, grandTotal 0` → melanggar `grandTotal >= subtotal`.
+  2. Baris pendek non-standar setelah header (`["Uraian"]`, `["Harga","m2"]`) dianggap header continuation (baris 2 hilang dari review/import).
+  3. `compareGroupSummaries` baris `baseline_only` bernilai nol memberi `percent 0` (seharusnya `null` sesuai kontrak dokumentasi).
+  4. Baris `unpaired` nol menghasilkan `difference -0` (`Object.is`), bukan `+0`.
+- **Fix:** kanonisialisasi subtotal ke skala 12dp di `rab-calc.ts` sebelum early-return; tolak sel kolom uraian pada `isHeaderContinuationRow` (`excel-import.ts`); helper `normalizeZero` + `percent null` untuk baseline nol di `rab-compare.ts`.
+- **GREEN:** 4/4 test lulus; full node suite 529 pass / 0 fail; typecheck & lint bersih; commit.
+
+### Round 2 — Concurrency, Auth/RLS & State Corruption Attacker — commit `8ad4cea`
+
+- **PoC file:** `scripts/marathon-redteam-round2.test.mjs` (5 test). RED sebelum fix: 5/5 gagal:
+  1. `mapSupabaseError` dengan `code: "constructor"/"toString"/…` membocorkan `function Object() { [native code] }` melalui prototype chain.
+  2. `legacy-migration` saat `localStorage.setItem(owner)` gagal (quota) tetap menampilkan snapshot ke akun berikutnya di tab yang sama.
+  3. `onItemUpdated` yang throw membuat `flushItem` reject dan antrean tampak gagal.
+  4. `onDocumentUpdated` yang throw dianggap kegagalan tulis metadata, `updateDocument` reject, patch macet.
+  5. `onChanged`/`onItemDeleted`/`onItemRecovered` yang throw meng-escape ke pemanggil.
+- **Fix:** lookup own-property untuk override/CODE_MESSAGES (`errors.ts`); fallback `memoryOwnerUserId` per-tab yang dibersihkan `clearLegacySnapshot` (`legacy-migration.ts`); helper `safelyInvoke` untuk semua handler UI di `save-queue.ts`; hapus komentar duplikat `legacy-migration.ts`.
+- **GREEN:** 5/5 test lulus; full node suite **534 pass / 0 fail**; typecheck & lint bersih; commit.
+
+### Round 3 — Staff Engineer Diff & Strictness Audit
+
+- `git diff --check main...HEAD` → exit 0 (tidak ada whitespace/CRLF error); `git status --short` bersih.
+- Branch `marathon/asta-rab-overnight-deep`; `main` tetap `968cfc6`; tidak ada push/merge.
+- `package-lock.json` tidak berubah; `package.json` hanya menambah script `verify:marathon`; tidak ada dependency baru.
+- Scan diff: tidak ada credential/secret, tidak ada `.env*`, `LICENSE`, `.commandcode`, `_marathon/`, `.tmp/`, `test-results/`, atau `playwright-report/` yang di-commit; `console.log` hanya ada di scripts gate/test (bukan `src/`); tidak ada `eslint-disable`, `as any`, atau `@ts-ignore` baru.
+- Residu `test-results/` dari e2e dihapus; scratch backup mutator dihapus; audit tidak menemukan defect kode tersisa setelah Round 1–2 (komentar duplikat `legacy-migration.ts` sudah dibersihkan di Round 2). Commit dokumen ini adalah commit terakhir.
+
+## 13. Phase E — Final 5x Consecutive Soak & Final Checks
+
+`npm run verify:marathon` dijalankan **5 kali berturut-turut** setelah seluruh fix Phase D (masing-masing: typecheck + lint + 534 node tests + 79 UI tests + production build + static bundle/hygiene):
+
+| Run | Wall | typecheck | lint | node tests | UI tests | build | TOTAL | Exit |
+| ---: | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: |
+| 1 | 30 s | 2.15 s | 7.69 s | 534 pass / 0 fail (6.39 s) | 79 pass / 6 file (5.62 s) | 7.30 s | **29.28 s** | 0 |
+| 2 | 27 s | 2.10 s | 7.74 s | 534 pass / 0 fail (6.31 s) | 79 pass / 6 file (5.68 s) | 4.67 s | **26.62 s** | 0 |
+| 3 | 28 s | 2.14 s | 7.76 s | 534 pass / 0 fail (6.26 s) | 79 pass / 6 file (5.71 s) | 4.72 s | **26.71 s** | 0 |
+| 4 | 27 s | 2.14 s | 7.72 s | 534 pass / 0 fail (6.30 s) | 79 pass / 6 file (5.84 s) | 4.75 s | **26.87 s** | 0 |
+| 5 | 28 s | 2.14 s | 7.66 s | 534 pass / 0 fail (6.45 s) | 79 pass / 6 file (5.54 s) | 4.71 s | **26.62 s** | 0 |
+
+- **Bundle identik di semua run:** root main JS 434 KB raw / 128.7 KB gzip-9; CSS 61.5 KB raw / 11.2 KB gzip-9; total static 3512 KB raw / 1027 KB gzip-9; lazy ExcelJS terbesar 909.1/248 KB, lazy jsPDF terbesar 409.9/130.9 KB; static assertions & repository hygiene OK; 0 build warning (hanya `ExperimentalWarning` environment Node pada test).
+- **E2E final terpisah:** `npx playwright test --reporter=line` → **10 passed, 1 skipped, 0 fail (1.7 m)**; spec screenshot opt-in tetap skip; audit responsive/a11y 5×8 tetap nol temuan; benchmark 1000-row **448 ms**, 16 baris ter-mount.
+- **100k fuzz final:** 100,000 RAB **1483.68 ms**, 25,000 AHSP **533.53 ms**, 4 pass, 2357.83 ms.
+- **Kebersihan akhir:** port `4196` dan `4195` tertutup (tidak ada preview server); tidak ada proses Node/browser sisa dari soak; `test-results/` dihapus; `git status` bersih setelah commit dokumen ini; `main` tetap `968cfc6`; `package-lock.json` tidak berubah.
+
+## 14. Status Blocker / UNVERIFIED Deep Extension
+
+- **`[BLOCKED/ROLLED-BACK]`:** tidak ada pada Phase A–E. Satu insiden operator saat menjalankan mutation pass 2 (proses dihentikan) sudah dipulihkan dengan `git checkout --` dan diverifikasi `MUTATION_SOURCE_CLEAN_OK`; tidak ada mutasi yang tersisa.
+- **UNVERIFIED:** skor mutasi diukur pada commit Phase C `4a6c453`; fix Round 1–2 setelahnya menambah baris guard kecil yang tidak dihitung ulang dalam skor mutation (target sudah terlampaui). Rerun `calc` setelah 2 assertion fallback non-number ditambahkan juga tidak dijalankan; skor `calc` yang dilaporkan adalah 93.43% terukur.
+- **UNVERIFIED:** tes E2E tidak dijalankan di dalam tiap 5x soak (tetap terpisah; 10 pass/1 skip setelah fix); screenshot spec tetap opt-in skip.
+- **Tidak diuji live:** Supabase/RLS tetap proposal-only; tidak ada koneksi/DDL/DML live; tidak ada `.env*` dibaca.
+
+Checklist merge tambahan: review commit `665145f`, `24af692`, `4a6c453`, `ee633aa`, `8ad4cea` + dokumen ini; opsional rerun `node scripts/mutation-runner.mjs --output=...`; pastikan `git status` bersih dan `main` tak tersentuh sebelum PR.
