@@ -60,7 +60,7 @@ export function ProjectTable({
                 <Link
                   href={`/projects/${project.id}`}
                   title={project.name}
-                  className="font-medium break-words text-foreground hover:text-primary"
+                  className="inline-flex min-h-11 items-center font-medium break-words text-foreground hover:text-primary"
                 >
                   {project.name}
                 </Link>
@@ -120,7 +120,7 @@ export function ProjectTable({
                 <Link
                   href={`/projects/${project.id}`}
                   title={project.name}
-                  className="group block font-medium break-words text-foreground hover:text-primary"
+                  className="group inline-flex min-h-11 items-center font-medium break-words text-foreground hover:text-primary"
                 >
                   {project.name}
                 </Link>

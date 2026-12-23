@@ -16,7 +16,10 @@ export function ProjectCard({ project }: { project: Project }) {
       </div>
 
       <h3 className="mt-3 line-clamp-2 text-[15px] leading-snug font-semibold tracking-tight text-foreground">
-        <Link href={`/projects/${project.id}`} className="hover:text-primary">
+        <Link
+          href={`/projects/${project.id}`}
+          className="inline-flex min-h-11 items-center hover:text-primary"
+        >
           {project.name}
         </Link>
       </h3>
@@ -67,7 +70,7 @@ export function ProjectCard({ project }: { project: Project }) {
         <Link
           href={`/projects/${project.id}`}
           aria-label={`Lihat proyek ${project.name}`}
-          className="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-primary-soft hover:text-primary"
+          className="flex size-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-primary-soft hover:text-primary md:size-8"
         >
           <ArrowUpRight className="size-4" />
         </Link>

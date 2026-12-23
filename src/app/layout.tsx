@@ -48,6 +48,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body className="min-h-full">
+        <noscript>
+          <p className="p-6 text-sm text-foreground">
+            Aplikasi RAB Mini memerlukan JavaScript. Aktifkan JavaScript di
+            browser Anda untuk melanjutkan.
+          </p>
+        </noscript>
         <ThemeProvider>
           <AuthProvider>{children}</AuthProvider>
           <Toaster />

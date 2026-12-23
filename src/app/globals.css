@@ -169,3 +169,40 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+/*
+ * Penjaga mobile (tanpa @layer agar tidak dikalahkan utilitas text-sm/h-8):
+ * - input >= 16px mencegah zoom otomatis iOS/Android;
+ * - target sentuh minimal 44x44 px sesuai pedoman aksesibilitas.
+ */
+@media (max-width: 1023px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]),
+  textarea,
+  select,
+  [data-slot="select-trigger"] {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  button,
+  [data-slot="button"],
+  [role="button"],
+  [role="combobox"],
+  [role="menuitem"],
+  [role="option"],
+  [role="tab"],
+  summary,
+  nav a[href] {
+    min-height: 44px;
+  }
+
+  button,
+  [data-slot="button"],
+  [role="button"],
+  [role="combobox"],
+  [role="tab"],
+  [data-slot="select-trigger"],
+  nav a[href] {
+    min-width: 44px;
+  }
+}

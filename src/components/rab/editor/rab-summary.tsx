@@ -89,12 +89,32 @@ export function RabSummary({
   const ppnRateLabel = formatPercentLabel(
     normalizePercent(ppnRate ?? DEFAULT_PPN_RATE, DEFAULT_PPN_RATE),
   );
-  const [ppnEnabledInput, setPpnEnabledInput] = useState(ppnEnabled === true);
-  const [ppnRateInput, setPpnRateInput] = useState(
-    String(normalizePercent(ppnRate ?? DEFAULT_PPN_RATE, DEFAULT_PPN_RATE)),
+  const ppnEnabledProp = ppnEnabled === true;
+  const ppnRateProp = normalizePercent(
+    ppnRate ?? DEFAULT_PPN_RATE,
+    DEFAULT_PPN_RATE,
   );
+  const [ppnEnabledInput, setPpnEnabledInput] = useState(ppnEnabledProp);
+  const [ppnRateInput, setPpnRateInput] = useState(String(ppnRateProp));
+  const [ppnConfigProps, setPpnConfigProps] = useState({
+    enabled: ppnEnabledProp,
+    rate: ppnRateProp,
+  });
   const [ppnError, setPpnError] = useState<string | null>(null);
   const [ppnSaving, setPpnSaving] = useState(false);
+
+  // Sesuaikan draf inline ketika dokumen aktif berganti atau server
+  // mengembalikan konfigurasi PPN terbaru. Dependensi hanya properti PPN
+  // (bukan `items`) agar draf pengguna tidak tertimpa saat item lain berubah.
+  if (
+    ppnConfigProps.enabled !== ppnEnabledProp ||
+    ppnConfigProps.rate !== ppnRateProp
+  ) {
+    setPpnConfigProps({ enabled: ppnEnabledProp, rate: ppnRateProp });
+    setPpnEnabledInput(ppnEnabledProp);
+    setPpnRateInput(String(ppnRateProp));
+    setPpnError(null);
+  }
 
   const percentageOf = (amount: number) =>
     subtotal > 0 ? (amount / subtotal) * 100 : 0;
