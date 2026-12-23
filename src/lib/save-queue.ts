@@ -22,6 +22,8 @@ export interface SaveQueueDocumentPatch {
   projectId?: string;
   title?: string;
   date?: string;
+  ppnEnabled?: boolean;
+  ppnRate?: number;
 }
 
 export interface SaveQueueItemPreset {
@@ -412,7 +414,11 @@ export class SaveQueue {
           const updated = await this.ops.writeDocument(documentId, sentPatch);
           if (this.documentWrites.get(documentId) !== entry) break;
           entry.result = updated;
-          this.handlers.onDocumentUpdated?.(updated);
+          // Jangan terbitkan respons perantara saat masih ada patch yang lebih
+          // baru menunggu; callback final dipanggil setelah loop selesai.
+          if (Object.keys(entry.patch).length === 0) {
+            this.handlers.onDocumentUpdated?.(updated);
+          }
         } catch (caught) {
           entry.patch = { ...sentPatch, ...entry.patch };
           entry.error = messageOf(caught);

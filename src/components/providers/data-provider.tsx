@@ -536,6 +536,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const workspaceRef = useRef(workspace);
   const migrationDismissedRef = useRef(false);
   const loadTokenRef = useRef(0);
+  /** Epoch sesi: dinaikkan oleh `reset()` agar respons async sesi lama diabaikan. */
+  const sessionEpochRef = useRef(0);
   const userIdRef = useRef<string | undefined>(user?.id);
   const inFlightItemLoadsRef = useRef<Map<string, Promise<RabWorkItem[]>>>(
     new Map(),
@@ -608,6 +610,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
    */
   const reset = useCallback(() => {
     loadTokenRef.current += 1;
+    sessionEpochRef.current += 1;
     migrationDismissedRef.current = false;
     queueRef.current?.clearAll();
     saveStateStore.clear();
@@ -798,6 +801,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
     const appendWorkItem = (documentId: string, item: RabWorkItem) => {
       commit((state) => {
+        // Jangan pernah menempelkan item sesi lama ke workspace sesi baru.
+        if (!state.documents.some((document) => document.id === documentId)) {
+          return state;
+        }
         const items = state.items[documentId] ?? [];
         if (items.some((entry) => entry.id === item.id)) return state;
         return {
@@ -860,6 +867,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         onItemRecovered: appendWorkItem,
         onItemDeleted: (documentId, itemId) => {
           commit((state) => {
+            if (!state.documents.some((document) => document.id === documentId)) {
+              return state;
+            }
             const items = state.items[documentId];
             if (!items?.some((entry) => entry.id === itemId)) return state;
             return {
@@ -1108,7 +1118,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const createProject = useCallback(
     async (input: ProjectInput) => {
+      const epoch = sessionEpochRef.current;
       const created = await createProjectRecord(input);
+      if (sessionEpochRef.current !== epoch) return created;
       commit((current) => ({
         ...current,
         projects: [created, ...current.projects],
@@ -1125,7 +1137,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const updateProject = useCallback(
     async (id: string, input: ProjectInput) => {
+      const epoch = sessionEpochRef.current;
       const updated = await updateProjectRecord(id, input);
+      if (sessionEpochRef.current !== epoch) return updated;
       commit((current) => ({
         ...current,
         projects: current.projects.map((project) =>
@@ -1161,7 +1175,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           .map((document) => document.id),
       );
 
+      const epoch = sessionEpochRef.current;
       await deleteProjectRecord(id);
+      if (sessionEpochRef.current !== epoch) {
+        return { deletedDocuments: 0 };
+      }
 
       // Batalkan antrean untuk dokumen yang ikut terhapus.
       for (const documentId of documentIds) {
@@ -1214,7 +1232,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         throw new Error("Proyek yang dipilih tidak ditemukan.");
       }
 
+      const epoch = sessionEpochRef.current;
       const created = await createDocumentRecord(input);
+      if (sessionEpochRef.current !== epoch) return created;
       commit((current) => ({
         ...current,
         documents: [...current.documents, created],
@@ -1241,7 +1261,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         throw new Error("Proyek yang dipilih tidak ditemukan.");
       }
 
+      const epoch = sessionEpochRef.current;
       const updated = await getQueue().updateDocument(id, input);
+      if (sessionEpochRef.current !== epoch) return updated ?? existing;
       return (
         workspaceRef.current.documents.find((document) => document.id === id) ??
         updated ??
@@ -1261,7 +1283,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         throw new Error("Dokumen RAB tidak ditemukan.");
       }
 
+      const epoch = sessionEpochRef.current;
       await deleteDocumentRecord(id);
+      if (sessionEpochRef.current !== epoch) return;
 
       // Bersihkan antrean setelah delete dipastikan berhasil agar kegagalan
       // penghapusan tidak membuang edit yang belum tersimpan.
@@ -1297,6 +1321,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
+      const epoch = sessionEpochRef.current;
       if (workspaceRef.current.documents.some((document) => document.id === id)) {
         await ensureDocumentsLoaded([id]);
       }
@@ -1328,6 +1353,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           IMPORT_CHUNK_SIZE,
         );
 
+        // Sesi berganti selama duplikasi: salinan tetap milik akun lama,
+        // jangan tempelkan ke workspace akun baru.
+        if (sessionEpochRef.current !== epoch) return result.document;
+
         commit((state) => ({
           ...state,
           documents: [...state.documents, result.document],
@@ -1343,7 +1372,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         if (caught instanceof DuplicateDocumentError) {
           // Pembersihan gagal → muat ulang agar salinan sisa terlihat dan bisa
           // ditangani; pesannya menyebut identitas salinan tersebut.
-          if (caught.cleanupFailed) void resync();
+          if (caught.cleanupFailed && sessionEpochRef.current === epoch) {
+            void resync();
+          }
           throw new Error(caught.userMessage);
         }
         throw caught;
@@ -1474,10 +1505,14 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       documentId: string,
       input: CreateGroupInput,
     ): Promise<RabWorkItem> => {
+      const epoch = sessionEpochRef.current;
       requireDocument(documentId);
       await ensureDocumentItems(documentId);
       await flushDocumentWrites(documentId);
 
+      if (sessionEpochRef.current !== epoch) {
+        throw new Error("Sesi pengguna berubah. Muat ulang halaman lalu coba lagi.");
+      }
       const items = workspaceRef.current.items[documentId] ?? [];
       const plan = planCreateGroupWithItem(items, input);
 
@@ -1489,6 +1524,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           }),
         );
         await updateWorkItemsStructureRecord(updates);
+        if (sessionEpochRef.current !== epoch) {
+          throw new Error("Sesi pengguna berubah. Muat ulang halaman lalu coba lagi.");
+        }
         commitStructureUpdates(documentId, updates);
       }
 
@@ -1515,15 +1553,18 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       nextName: string,
       anchorItemId?: string,
     ) => {
+      const epoch = sessionEpochRef.current;
       requireDocument(documentId);
       await ensureDocumentItems(documentId);
       await flushDocumentWrites(documentId);
+      if (sessionEpochRef.current !== epoch) return;
 
       const items = workspaceRef.current.items[documentId] ?? [];
       const updates = planRenameGroup(items, targetPath, nextName, anchorItemId);
       if (updates.length === 0) return;
 
       await updateWorkItemsStructureRecord(updates);
+      if (sessionEpochRef.current !== epoch) return;
       commitStructureUpdates(documentId, updates);
     },
     [
@@ -1540,15 +1581,18 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       itemId: string,
       targetPath: HierarchyContext,
     ) => {
+      const epoch = sessionEpochRef.current;
       requireDocument(documentId);
       await ensureDocumentItems(documentId);
       await flushDocumentWrites(documentId);
+      if (sessionEpochRef.current !== epoch) return;
 
       const items = workspaceRef.current.items[documentId] ?? [];
       const updates = planMoveItemToGroup(items, itemId, targetPath);
       if (updates.length === 0) return;
 
       await updateWorkItemsStructureRecord(updates);
+      if (sessionEpochRef.current !== epoch) return;
       commitStructureUpdates(documentId, updates);
     },
     [
@@ -1565,9 +1609,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       itemId: string,
       direction: "up" | "down",
     ) => {
+      const epoch = sessionEpochRef.current;
       requireDocument(documentId);
       await ensureDocumentItems(documentId);
       await flushDocumentWrites(documentId);
+      if (sessionEpochRef.current !== epoch) return;
 
       const items = workspaceRef.current.items[documentId] ?? [];
       const reorderUpdates = planReorderItem(items, itemId, direction);
@@ -1579,6 +1625,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       }));
 
       await updateWorkItemsStructureRecord(updates);
+      if (sessionEpochRef.current !== epoch) return;
       commitStructureUpdates(documentId, updates);
     },
     [
@@ -1608,6 +1655,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         throw new Error("Tidak ada baris valid untuk diimpor.");
       }
 
+      const epoch = sessionEpochRef.current;
       const created = await createDocumentRecord({
         projectId: input.projectId,
         title: input.title.trim() || "RAB Import",
@@ -1627,6 +1675,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           );
           inserted.push(...rows);
         }
+
+        if (sessionEpochRef.current !== epoch) return created;
 
         commit((current) => ({
           ...current,
@@ -1733,7 +1783,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       );
     }
 
+    const epoch = sessionEpochRef.current;
     const result = await migrateLegacySnapshot(snapshot);
+    if (sessionEpochRef.current !== epoch) {
+      return { ...result, markerSaved: false };
+    }
     const markerSaved = markLegacyMigrationComplete(result, userIdRef.current);
 
     migrationDismissedRef.current = true;
