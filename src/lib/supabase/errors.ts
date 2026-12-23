@@ -63,10 +63,15 @@ export function mapSupabaseError(
 
   const code = error?.code?.trim();
   if (code) {
-    const custom = overrides[code];
+    const overrideTable = overrides ?? {};
+    const custom = Object.prototype.hasOwnProperty.call(overrideTable, code)
+      ? overrideTable[code]
+      : undefined;
     if (custom) return new Error(custom);
 
-    const mapped = CODE_MESSAGES[code];
+    const mapped = Object.prototype.hasOwnProperty.call(CODE_MESSAGES, code)
+      ? CODE_MESSAGES[code]
+      : undefined;
     if (mapped) return new Error(`${prefix}. ${mapped}`);
   }
 

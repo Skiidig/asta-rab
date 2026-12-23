@@ -15,6 +15,13 @@ export const MIGRATION_MARKER_KEY = "rab-mini:supabase-migration:v1";
 /** Mengikat snapshot lokal lama ke akun pertama yang melihatnya. */
 export const LEGACY_OWNER_KEY = "rab-mini:data:v1:owner";
 
+/**
+ * Fallback per-tab untuk penanda pemilik saat localStorage menolak penulisan
+ * (quota/private mode). Mencegah akun berikutnya di tab yang sama mengambil
+ * alih snapshot yang belum sempat ditandai.
+ */
+let memoryOwnerUserId: string | null = null;
+
 function migrationMarkerKey(userId?: string): string {
   const trimmed = userId?.trim();
   return trimmed ? `${MIGRATION_MARKER_KEY}:${trimmed}` : MIGRATION_MARKER_KEY;
@@ -187,8 +194,8 @@ export function countLegacySnapshot(snapshot: LegacySnapshot): LegacyMigrationSu
 }
 
 /** Hapus snapshot lokal lama setelah migrasi berhasil. */
-/** Hapus snapshot lokal lama setelah migrasi berhasil. */
 export function clearLegacySnapshot(): boolean {
+  memoryOwnerUserId = null;
   if (typeof window === "undefined") return false;
 
   let cleared = false;
@@ -225,17 +232,22 @@ export function getLegacyMigrationSummary(
   const snapshot = readLegacySnapshot();
   if (!snapshot) return null;
 
-  const owner = readStorage(LEGACY_OWNER_KEY)?.trim() || null;
+  const storedOwner = readStorage(LEGACY_OWNER_KEY)?.trim() || null;
+  if (storedOwner) memoryOwnerUserId = storedOwner;
+  const owner = storedOwner ?? memoryOwnerUserId;
   if (owner && owner !== userId) return null;
 
   const summary = countLegacySnapshot(snapshot);
   if (summary.projectCount === 0 && summary.documentCount === 0) return null;
 
-  if (userId && !owner && typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(LEGACY_OWNER_KEY, userId);
-    } catch {
-      // Bila storage penuh, banner tetap ditampilkan untuk akun saat ini.
+  if (userId && !owner) {
+    memoryOwnerUserId = userId;
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(LEGACY_OWNER_KEY, userId);
+      } catch {
+        // Bila storage penuh, penanda di memori tetap mengikat tab ini.
+      }
     }
   }
 

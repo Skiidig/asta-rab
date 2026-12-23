@@ -121,6 +121,16 @@ function messageOf(caught: unknown): string {
   return "Terjadi kesalahan saat menyimpan.";
 }
 
+/** Handler UI boleh gagal tanpa merusak state antrean atau memicu retry palsu. */
+function safelyInvoke(callback: (() => void) | undefined): void {
+  if (!callback) return;
+  try {
+    callback();
+  } catch {
+    // Kegagalan listener tampilan tidak boleh mengubah status penyimpanan.
+  }
+}
+
 /** UUID v4 dari klien; dipakai sekali per operasi tambah. */
 export function createClientId(): string {
   const cryptoApi = globalThis.crypto;
@@ -163,7 +173,7 @@ export class SaveQueue {
   }
 
   private changed(documentId: string): void {
-    this.handlers.onChanged?.(documentId);
+    safelyInvoke(() => this.handlers.onChanged?.(documentId));
   }
 
   private trackOperation<T>(operation: StructuralOperation, run: () => Promise<T>): Promise<T> {
@@ -317,7 +327,9 @@ export class SaveQueue {
         if (this.itemWrites.get(itemId) !== entry) break;
         if (Object.keys(entry.patch).length === 0) {
           if (updated) {
-            this.handlers.onItemUpdated?.(entry.documentId, updated);
+            safelyInvoke(() =>
+              this.handlers.onItemUpdated?.(entry.documentId, updated),
+            );
           }
           this.itemWrites.delete(itemId);
           break;
@@ -417,7 +429,7 @@ export class SaveQueue {
           // Jangan terbitkan respons perantara saat masih ada patch yang lebih
           // baru menunggu; callback final dipanggil setelah loop selesai.
           if (Object.keys(entry.patch).length === 0) {
-            this.handlers.onDocumentUpdated?.(updated);
+            safelyInvoke(() => this.handlers.onDocumentUpdated?.(updated));
           }
         } catch (caught) {
           entry.patch = { ...sentPatch, ...entry.patch };
@@ -464,7 +476,7 @@ export class SaveQueue {
     return this.trackOperation({ kind: "delete", documentId, itemId }, async () => {
       await this.ops.deleteItem(itemId);
       this.discardItem(itemId);
-      this.handlers.onItemDeleted?.(documentId, itemId);
+      safelyInvoke(() => this.handlers.onItemDeleted?.(documentId, itemId));
     });
   }
 
@@ -523,7 +535,7 @@ export class SaveQueue {
       if (existing.documentId !== documentId) {
         throw new Error("ID item yang sama sudah dipakai dokumen lain.");
       }
-      this.handlers.onItemRecovered?.(documentId, existing.item);
+      safelyInvoke(() => this.handlers.onItemRecovered?.(documentId, existing.item));
       return existing.item;
     }
 
@@ -536,7 +548,7 @@ export class SaveQueue {
       if (again?.documentId !== documentId) throw caught;
       item = again.item;
     }
-    this.handlers.onItemRecovered?.(documentId, item);
+    safelyInvoke(() => this.handlers.onItemRecovered?.(documentId, item));
     return item;
   }
 
