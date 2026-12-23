@@ -1,5 +1,6 @@
+import { clampDbText, DB_LIMITS } from "@/lib/db-limits";
 import { normalizeCatalogCategory, type CatalogItemInput } from "@/lib/catalog";
-import { sanitizeNumber } from "@/lib/rab-calc";
+import { quantizeRabUnitPrice } from "@/lib/rab-calc";
 import type { CatalogItem } from "@/types";
 
 import { getSupabaseClient } from "./client";
@@ -47,13 +48,20 @@ function catalogError(action: string, error: SupabaseErrorLike | null) {
 
 function catalogColumns(input: CatalogItemInput) {
   return {
-    name: input.name.trim(),
-    category: normalizeCatalogCategory(input.category),
-    unit: input.unit,
-    unit_price: sanitizeNumber(input.unitPrice),
-    description: input.description.trim() || null,
+    name: clampDbText(input.name.trim(), DB_LIMITS.catalogName),
+    category: clampDbText(
+      normalizeCatalogCategory(input.category),
+      DB_LIMITS.catalogCategory,
+    ),
+    unit: clampDbText(input.unit, DB_LIMITS.catalogUnit),
+    unit_price: quantizeRabUnitPrice(input.unitPrice),
+    description:
+      clampDbText(input.description.trim(), DB_LIMITS.catalogDescription) || null,
   };
 }
+
+export const CATALOG_COLUMNS =
+  "id, user_id, name, category, unit, unit_price, description, created_at, updated_at";
 
 /** Daftar katalog milik pengguna, urut nama (berhalaman penuh). */
 export async function fetchCatalogItems(): Promise<CatalogItem[]> {
@@ -63,7 +71,7 @@ export async function fetchCatalogItems(): Promise<CatalogItem[]> {
     async (from, to): Promise<PageResponse<CatalogRow>> => {
       const { data, error } = await supabase
         .from("price_catalog")
-        .select("*")
+        .select(CATALOG_COLUMNS)
         .order("name", { ascending: true })
         .order("id", { ascending: true })
         .range(from, to);
@@ -81,7 +89,7 @@ export async function createCatalogItemRecord(
   const { data, error } = await supabase
     .from("price_catalog")
     .insert(catalogColumns(input))
-    .select("*")
+    .select(CATALOG_COLUMNS)
     .single();
 
   if (error) throw catalogError("menyimpan item katalog", error);
@@ -99,7 +107,7 @@ export async function updateCatalogItemRecord(
     .from("price_catalog")
     .update(catalogColumns(input))
     .eq("id", id)
-    .select("*")
+    .select(CATALOG_COLUMNS)
     .single();
 
   if (error) throw catalogError("memperbarui item katalog", error);

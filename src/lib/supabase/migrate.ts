@@ -1,9 +1,14 @@
 import { toErrorMessage } from "@/lib/errors";
+import { clampDbText, DB_LIMITS } from "@/lib/db-limits";
 import type {
   LegacyMigrationSummary,
   LegacySnapshot,
 } from "@/lib/legacy-migration";
-import { sanitizeNumber } from "@/lib/rab-calc";
+import {
+  quantizeRabUnitPrice,
+  quantizeRabVolume,
+  sanitizeNumber,
+} from "@/lib/rab-calc";
 
 import { getSupabaseClient } from "./client";
 import { normalizeDate } from "./data";
@@ -66,9 +71,11 @@ export async function migrateLegacySnapshot(
 
     return {
       id,
-      name: project.name,
-      client: project.client.trim() || null,
-      location: project.location.trim() || null,
+      name: clampDbText(project.name, DB_LIMITS.projectName),
+      client:
+        clampDbText(project.client.trim(), DB_LIMITS.projectClient) || null,
+      location:
+        clampDbText(project.location.trim(), DB_LIMITS.projectLocation) || null,
       date: normalizeDate(project.startDate),
       status: project.status,
       // Keep the legacy array order in the project list.
@@ -89,7 +96,10 @@ export async function migrateLegacySnapshot(
     return {
       id,
       project_id: projectIdMap.get(document.projectId) ?? "",
-      title: document.title.trim() || "Dokumen RAB",
+      title: clampDbText(
+        document.title.trim() || "Dokumen RAB",
+        DB_LIMITS.documentTitle,
+      ),
       date: null,
       created_at: new Date(createdAt).toISOString(),
     };
@@ -116,10 +126,13 @@ export async function migrateLegacySnapshot(
       itemRows.push({
         id: createUuid(),
         rab_id: rabId,
-        description: item.description,
-        volume: sanitizeNumber(item.volume),
-        unit: item.unit,
-        unit_price: sanitizeNumber(item.unitPrice),
+        description: clampDbText(
+          item.description,
+          DB_LIMITS.itemDescription,
+        ),
+        volume: quantizeRabVolume(sanitizeNumber(item.volume)),
+        unit: clampDbText(item.unit, DB_LIMITS.itemUnit),
+        unit_price: quantizeRabUnitPrice(sanitizeNumber(item.unitPrice)),
         created_at: new Date(base + index + 1).toISOString(),
       });
     });

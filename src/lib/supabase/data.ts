@@ -22,6 +22,16 @@ import { getSupabaseClient } from "./client";
 import { mapSupabaseError, type SupabaseErrorLike } from "./errors";
 import { asNonNegativeNumber, asText, asUnit } from "./shared";
 
+/** Kolom eksplisit agar query tidak menarik kolom yang tidak dipakai UI. */
+export const PROJECT_COLUMNS =
+  "id, name, client, location, date, status, created_at";
+export const DOCUMENT_COLUMNS =
+  "id, project_id, title, date, created_at, ppn_enabled, ppn_rate";
+export const DOCUMENT_SUMMARY_COLUMNS =
+  "id, project_id, title, date, created_at, ppn_enabled, ppn_rate, item_count, subtotal, ppn_amount, total";
+export const RAB_ITEM_COLUMNS =
+  "id, rab_id, description, volume, unit, unit_price, created_at, group_name, subgroup_name, item_group_name, sort_order";
+
 /* -------------------------------------------------------------------------- */
 /*  Raw row types                                                             */
 /* -------------------------------------------------------------------------- */
@@ -343,9 +353,7 @@ async function fetchDocumentSummaries(): Promise<RabDocument[]> {
   ): Promise<PageResponse<RabDocumentSummaryRow>> => {
     const { data, error } = await supabase
       .from("rab_document_summaries")
-      .select(
-        "id, project_id, title, date, created_at, ppn_enabled, ppn_rate, item_count, subtotal, ppn_amount, total",
-      )
+      .select(DOCUMENT_SUMMARY_COLUMNS)
       .order("created_at", { ascending: false })
       .order("id", { ascending: true })
       .range(from, to);
@@ -377,7 +385,7 @@ async function fetchDocumentSummaries(): Promise<RabDocument[]> {
   ): Promise<PageResponse<RabDocumentRow>> => {
     const { data, error } = await supabase
       .from("rab_documents")
-      .select("*")
+      .select(DOCUMENT_COLUMNS)
       .order("created_at", { ascending: false })
       .order("id", { ascending: true })
       .range(from, to);
@@ -454,7 +462,7 @@ export async function fetchWorkspace(): Promise<WorkspaceData> {
   ): Promise<PageResponse<ProjectRow>> => {
     const { data, error } = await supabase
       .from("projects")
-      .select("*")
+      .select(PROJECT_COLUMNS)
       .order("created_at", { ascending: false })
       .order("id", { ascending: true })
       .range(from, to);
@@ -484,7 +492,7 @@ export async function fetchDocumentItems(rabId: string): Promise<RabWorkItem[]> 
   ): Promise<PageResponse<RabItemRow>> => {
     const { data, error } = await supabase
       .from("rab_items")
-      .select("*")
+      .select(RAB_ITEM_COLUMNS)
       .eq("rab_id", rabId)
       .order("sort_order", { ascending: true, nullsFirst: false })
       .order("created_at", { ascending: true })
@@ -511,9 +519,10 @@ export interface ProjectWrite {
 
 function projectColumns(input: ProjectWrite) {
   return {
-    name: input.name.trim(),
-    client: input.client.trim() || null,
-    location: input.location.trim() || null,
+    name: clampDbText(input.name.trim(), DB_LIMITS.projectName),
+    client: clampDbText(input.client.trim(), DB_LIMITS.projectClient) || null,
+    location:
+      clampDbText(input.location.trim(), DB_LIMITS.projectLocation) || null,
     date: normalizeDate(input.startDate),
     status: normalizeProjectStatus(input.status),
   };
@@ -526,7 +535,7 @@ export async function createProjectRecord(
   const { data, error } = await supabase
     .from("projects")
     .insert(projectColumns(input))
-    .select("*")
+    .select(PROJECT_COLUMNS)
     .single();
 
   if (error) throw writeError("menyimpan proyek", error);
@@ -544,7 +553,7 @@ export async function updateProjectRecord(
     .from("projects")
     .update(projectColumns(input))
     .eq("id", id)
-    .select("*")
+    .select(PROJECT_COLUMNS)
     .single();
 
   if (error) throw writeError("memperbarui proyek", error);
@@ -599,7 +608,7 @@ export async function createDocumentRecord(
         ? { ppn_rate: normalizePercent(input.ppnRate, DEFAULT_PPN_RATE) }
         : {}),
     })
-    .select("*")
+    .select(DOCUMENT_COLUMNS)
     .single();
 
   if (error) throw writeError("menyimpan dokumen RAB", error);
@@ -640,7 +649,7 @@ export async function updateDocumentRecord(
     .from("rab_documents")
     .update(columns)
     .eq("id", id)
-    .select("*")
+    .select(DOCUMENT_COLUMNS)
     .single();
 
   if (error) throw writeError("memperbarui dokumen RAB", error);
@@ -692,19 +701,25 @@ export async function createWorkItemRecord(
     .insert({
       ...(preset.id ? { id: preset.id } : {}),
       rab_id: rabId,
-      description: preset.description ?? "",
+      description: clampDbText(
+        preset.description ?? "",
+        DB_LIMITS.itemDescription,
+      ),
       volume: quantizeRabVolume(preset.volume ?? 1),
-      unit: preset.unit ?? "m2",
+      unit: clampDbText(preset.unit ?? "m2", DB_LIMITS.itemUnit),
       unit_price: quantizeRabUnitPrice(preset.unitPrice ?? 0),
-      group_name: preset.groupName?.trim() || null,
-      subgroup_name: preset.subgroupName?.trim() || null,
-      item_group_name: preset.itemGroupName?.trim() || null,
+      group_name:
+        clampDbText(preset.groupName?.trim(), DB_LIMITS.groupName) || null,
+      subgroup_name:
+        clampDbText(preset.subgroupName?.trim(), DB_LIMITS.subgroupName) || null,
+      item_group_name:
+        clampDbText(preset.itemGroupName?.trim(), DB_LIMITS.itemGroupName) || null,
       sort_order:
         typeof preset.sortOrder === "number" && Number.isFinite(preset.sortOrder)
           ? Math.trunc(preset.sortOrder)
           : null,
     })
-    .select("*")
+    .select(RAB_ITEM_COLUMNS)
     .single();
 
   if (error) throw writeError("menambah item pekerjaan", error);
@@ -725,7 +740,7 @@ export async function fetchWorkItemRecord(
   const supabase = getSupabaseClient();
   const { data, error } = await supabase
     .from("rab_items")
-    .select("*")
+    .select(RAB_ITEM_COLUMNS)
     .eq("id", id)
     .maybeSingle();
 
@@ -757,13 +772,16 @@ function structureColumns(
   const columns: Record<string, unknown> = {};
 
   if (patch.groupName !== undefined) {
-    columns.group_name = patch.groupName?.trim() || null;
+    columns.group_name =
+      clampDbText(patch.groupName?.trim(), DB_LIMITS.groupName) || null;
   }
   if (patch.subgroupName !== undefined) {
-    columns.subgroup_name = patch.subgroupName?.trim() || null;
+    columns.subgroup_name =
+      clampDbText(patch.subgroupName?.trim(), DB_LIMITS.subgroupName) || null;
   }
   if (patch.itemGroupName !== undefined) {
-    columns.item_group_name = patch.itemGroupName?.trim() || null;
+    columns.item_group_name =
+      clampDbText(patch.itemGroupName?.trim(), DB_LIMITS.itemGroupName) || null;
   }
   if (patch.sortOrder !== undefined) {
     columns.sort_order =
@@ -781,20 +799,30 @@ export async function updateWorkItemRecord(
 ): Promise<RabWorkItem | null> {
   const columns: Record<string, unknown> = {};
 
-  if (patch.description !== undefined) columns.description = patch.description;
+  if (patch.description !== undefined) {
+    columns.description = clampDbText(
+      patch.description,
+      DB_LIMITS.itemDescription,
+    );
+  }
   if (patch.volume !== undefined) columns.volume = quantizeRabVolume(patch.volume);
-  if (patch.unit !== undefined) columns.unit = patch.unit;
+  if (patch.unit !== undefined) {
+    columns.unit = clampDbText(patch.unit, DB_LIMITS.itemUnit);
+  }
   if (patch.unitPrice !== undefined) {
     columns.unit_price = quantizeRabUnitPrice(patch.unitPrice);
   }
   if (patch.groupName !== undefined) {
-    columns.group_name = patch.groupName?.trim() || null;
+    columns.group_name =
+      clampDbText(patch.groupName?.trim(), DB_LIMITS.groupName) || null;
   }
   if (patch.subgroupName !== undefined) {
-    columns.subgroup_name = patch.subgroupName?.trim() || null;
+    columns.subgroup_name =
+      clampDbText(patch.subgroupName?.trim(), DB_LIMITS.subgroupName) || null;
   }
   if (patch.itemGroupName !== undefined) {
-    columns.item_group_name = patch.itemGroupName?.trim() || null;
+    columns.item_group_name =
+      clampDbText(patch.itemGroupName?.trim(), DB_LIMITS.itemGroupName) || null;
   }
   if (patch.sortOrder !== undefined) {
     columns.sort_order =
@@ -810,7 +838,7 @@ export async function updateWorkItemRecord(
     .from("rab_items")
     .update(columns)
     .eq("id", id)
-    .select("*")
+    .select(RAB_ITEM_COLUMNS)
     .maybeSingle();
 
   if (error) throw writeError("memperbarui item pekerjaan", error);
@@ -921,7 +949,7 @@ export async function insertWorkItemsRecord(
   const { data, error } = await supabase
     .from("rab_items")
     .insert(rows)
-    .select("*");
+    .select(RAB_ITEM_COLUMNS);
 
   if (error) throw writeError("menyalin item pekerjaan", error);
 

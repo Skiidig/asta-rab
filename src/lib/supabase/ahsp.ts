@@ -7,6 +7,8 @@ import {
   type AhspAnalysisInput,
   type AhspComponentInput,
 } from "@/lib/ahsp";
+import { clampDbText, DB_LIMITS } from "@/lib/db-limits";
+import { quantizeRabUnitPrice, quantizeRabVolume } from "@/lib/rab-calc";
 import type {
   AhspAnalysis,
   AhspAnalysisDetail,
@@ -17,6 +19,11 @@ import { getSupabaseClient } from "./client";
 import { mapSupabaseError, type SupabaseErrorLike } from "./errors";
 import { fetchAllPages, type PageResponse } from "./paginate";
 import { asNonNegativeNumber, asText, asUnit } from "./shared";
+
+export const AHSP_ANALYSIS_COLUMNS =
+  "id, user_id, name, category, unit, description, overhead_profit_percent, created_at, updated_at";
+export const AHSP_COMPONENT_COLUMNS =
+  "id, analysis_id, catalog_item_id, resource_name, resource_category, unit, coefficient, unit_price, created_at, updated_at";
 
 /**
  * Akses data AHSP (`public.ahsp_analyses` + `public.ahsp_components`).
@@ -91,10 +98,14 @@ function ahspError(action: string, error: SupabaseErrorLike | null) {
 
 function analysisColumns(input: AhspAnalysisInput) {
   return {
-    name: input.name.trim(),
-    category: normalizeAhspCategory(input.category),
-    unit: input.unit,
-    description: input.description.trim() || null,
+    name: clampDbText(input.name.trim(), DB_LIMITS.ahspName),
+    category: clampDbText(
+      normalizeAhspCategory(input.category),
+      DB_LIMITS.ahspCategory,
+    ),
+    unit: clampDbText(input.unit, DB_LIMITS.ahspUnit),
+    description:
+      clampDbText(input.description.trim(), DB_LIMITS.ahspDescription) || null,
     ...(input.overheadProfitPercent !== undefined
       ? {
           overhead_profit_percent: normalizeOverheadProfitPercent(
@@ -108,11 +119,17 @@ function analysisColumns(input: AhspAnalysisInput) {
 function componentColumns(input: AhspComponentInput) {
   return {
     catalog_item_id: input.catalogItemId,
-    resource_name: input.resourceName.trim(),
-    resource_category: input.resourceCategory,
-    unit: input.unit,
-    coefficient: clampCoefficient(input.coefficient),
-    unit_price: clampUnitPrice(input.unitPrice),
+    resource_name: clampDbText(
+      input.resourceName.trim(),
+      DB_LIMITS.ahspResourceName,
+    ),
+    resource_category: clampDbText(
+      normalizeResourceCategory(input.resourceCategory),
+      DB_LIMITS.ahspResourceCategory,
+    ),
+    unit: clampDbText(input.unit, DB_LIMITS.ahspComponentUnit),
+    coefficient: clampCoefficient(quantizeRabVolume(input.coefficient)),
+    unit_price: clampUnitPrice(quantizeRabUnitPrice(input.unitPrice)),
   };
 }
 
@@ -130,7 +147,7 @@ export async function fetchAhspAnalyses(): Promise<AhspAnalysisDetail[]> {
   ): Promise<PageResponse<AhspAnalysisRow>> => {
     const { data, error } = await supabase
       .from("ahsp_analyses")
-      .select("*")
+      .select(AHSP_ANALYSIS_COLUMNS)
       .order("name", { ascending: true })
       .order("id", { ascending: true })
       .range(from, to);
@@ -143,7 +160,7 @@ export async function fetchAhspAnalyses(): Promise<AhspAnalysisDetail[]> {
   ): Promise<PageResponse<AhspComponentRow>> => {
     const { data, error } = await supabase
       .from("ahsp_components")
-      .select("*")
+      .select(AHSP_COMPONENT_COLUMNS)
       .order("created_at", { ascending: true })
       .order("id", { ascending: true })
       .range(from, to);
@@ -180,7 +197,7 @@ export async function fetchAhspAnalysisById(
 
   const analysisPromise = supabase
     .from("ahsp_analyses")
-    .select("*")
+    .select(AHSP_ANALYSIS_COLUMNS)
     .eq("id", id)
     .maybeSingle();
 
@@ -190,7 +207,7 @@ export async function fetchAhspAnalysisById(
   ): Promise<PageResponse<AhspComponentRow>> => {
     const { data, error } = await supabase
       .from("ahsp_components")
-      .select("*")
+      .select(AHSP_COMPONENT_COLUMNS)
       .eq("analysis_id", id)
       .order("created_at", { ascending: true })
       .order("id", { ascending: true })
@@ -235,7 +252,7 @@ export async function createAhspAnalysisRecord(
   const { data, error } = await supabase
     .from("ahsp_analyses")
     .insert(analysisColumns(input))
-    .select("*")
+    .select(AHSP_ANALYSIS_COLUMNS)
     .single();
 
   if (error) throw ahspError("menyimpan analisis AHSP", error);
@@ -253,7 +270,7 @@ export async function updateAhspAnalysisRecord(
     .from("ahsp_analyses")
     .update(analysisColumns(input))
     .eq("id", id)
-    .select("*")
+    .select(AHSP_ANALYSIS_COLUMNS)
     .single();
 
   if (error) throw ahspError("memperbarui analisis AHSP", error);
@@ -280,7 +297,7 @@ export async function createAhspComponentRecord(
   const { data, error } = await supabase
     .from("ahsp_components")
     .insert({ analysis_id: analysisId, ...componentColumns(input) })
-    .select("*")
+    .select(AHSP_COMPONENT_COLUMNS)
     .single();
 
   if (error) throw ahspError("menyimpan komponen AHSP", error);
@@ -298,7 +315,7 @@ export async function updateAhspComponentRecord(
     .from("ahsp_components")
     .update(componentColumns(input))
     .eq("id", id)
-    .select("*")
+    .select(AHSP_COMPONENT_COLUMNS)
     .single();
 
   if (error) throw ahspError("memperbarui komponen AHSP", error);
@@ -318,7 +335,7 @@ export async function syncAhspComponentPricesForCatalogItem(
   const supabase = getSupabaseClient();
   const { error } = await supabase
     .from("ahsp_components")
-    .update({ unit_price: clampUnitPrice(unitPrice) })
+    .update({ unit_price: clampUnitPrice(quantizeRabUnitPrice(unitPrice)) })
     .eq("catalog_item_id", catalogItemId);
 
   if (error) throw ahspError("menyelaraskan harga komponen AHSP", error);

@@ -594,7 +594,10 @@ test("fetchWorkspace: missing view or PPN columns falls back to rab_documents + 
     const documentsCall = fake.calls.find(
       (call) => call.table === "rab_documents",
     );
-    assert.equal(documentsCall?.selectCols, "*");
+    assert.equal(
+      documentsCall?.selectCols,
+      "id, project_id, title, date, created_at, ppn_enabled, ppn_rate",
+    );
     assert.ok(fake.calls.some((call) => call.table === "rab_items"));
 
     const d1 = ws.documents.find((doc) => doc.id === "d1");
